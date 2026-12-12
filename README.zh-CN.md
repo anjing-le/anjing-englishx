@@ -1,42 +1,38 @@
-[English](README.md) · **简体中文** · [开始使用](GUIDE.zh-CN.md#本地运行) · [使用指南](GUIDE.zh-CN.md) · [MIT](LICENSE)
+[English](README.md) · **简体中文** · [安装与使用](GUIDE.zh-CN.md) · [接入自己的 Agent](docs/agent-protocol.md) · [MIT](LICENSE)
 
 # EnglishX
 
-<p align="center">
-  <a href="GUIDE.zh-CN.md"><img src="assets/readme/paper-v2/00-brand.png" width="360" alt="EnglishX：蜡笔胶片、声音与对白的品牌插画，非截图。" /></a>
-</p>
-<p align="center">
-  <a href="assets/readme/paper-v2/01-overview.png"><img src="assets/readme/paper-v2/01-overview.png" width="100%" alt="EnglishX 功能总览：片段收藏、对白回放、词句理解与校对保存。功能示意，自动结果需核对。" /></a>
-</p>
+把喜欢的一段英文，变成可以反复听、逐句回放、逐词理解的私人片库。
 
-<p align="center">
-  <a href="assets/readme/paper-v2/02-library.png"><img src="assets/readme/paper-v2/02-library.png" width="100%" alt="片段收藏：将自己的视频加工后收入片段库，旁栏选择片段。画面与数据为示意。" /></a>
-</p>
+听到 *take a break* 时，左侧显示整个短语的意思。读到 *tomorrow* 时，中文译文里的「明天」跟着亮起，哪怕它在句首。暂停、变速或跳回上一句，中英文都跟着视频走。
 
-<p align="center">
-  <a href="assets/readme/paper-v2/03-playback.png"><img src="assets/readme/paper-v2/03-playback.png" width="100%" alt="对白回放：点击句子跳转，调整倍速，金色标记当前词。示例对白为原创演示。" /></a>
-</p>
+## 把第一条视频交给 Agent
 
-<p align="center">
-  <a href="assets/readme/paper-v2/04-context.png"><img src="assets/readme/paper-v2/04-context.png" width="100%" alt="词句理解：根据当前句解释 made it，词句讲解与发音参考需核对。" /></a>
-</p>
+在项目目录打开你常用的 Agent，把下面这段发给它。
 
-<p align="center">
-  <a href="assets/readme/paper-v2/05-review.png"><img src="assets/readme/paper-v2/05-review.png" width="100%" alt="校对保存：修正原话和逐词时间，保存并更新分析，保留原片段与旧版本。功能示意。" /></a>
-</p>
+> 读一下 .agents/skills/englishx/SKILL.md。帮我找一段有明确下载和学习使用许可的原创英文演讲，保留完整英文原声，记下来源。检查我的本机环境，用我配置的模型解析到 EnglishX。入库后核对开头、结尾和中英文跟读，告诉我是否通过。只存本地。
 
-以上为功能示意插画，不是真实产品截图。
+也可以直接指定本地文件。找片需要 Agent 具备搜索和下载能力。已有视频可以直接拖进 Mac 客户端。
 
-一个原生 macOS 视频英语学习客户端：收藏喜欢的桥段，反复听、跟着说，理解每个词在这句话里的意思。
+| 谁负责 | 做什么 |
+| --- | --- |
+| [收集视频的 Agent](.agents/skills/englishx/SKILL.md) | 找到指定桥段，确认可用范围，保留来源和署名，调用导入命令 |
+| EnglishX | 本地提取音轨、听写和估算词时，校验结果，保存到自己的片库 |
+| [你选的分析模型](docs/agent-protocol.md) | 结合语境解释单词和短语，标注英美音标，翻译整句，关联中英文意群。影视还会结合抽帧给出角色建议 |
 
-EnglishX 管理视频、学习界面和本地数据，把需要语言理解的加工步骤交给 agent：
+## 在 Mac 上运行
 
-- **本地处理**：提取音频、听写和估计逐词时间，不让语言模型猜时间戳。
-- **Agent 分析**：目前通过本机 Codex CLI 的 app-server 接入 `gpt-6.1-sol`，复用已有登录，生成语境讲解与虚构影视角色建议。
-- **校验与学习**：检查结构化结果后保存到本地片段库；播放、逐词跟随、回放和已有讲解的查看不再调用 agent。
+需要 macOS 14+、Swift 5.10+、Python 3.9+、ffmpeg、ffprobe 和 whisper-cli。
 
-目前仅实现 Codex 接入。可插拔的 agent 接口正在设计，尚不代表已经兼容其他 agent 或模型。语音识别在本地；分析会向 Codex 发送对白文字，影视角色任务还会发送抽样画面。自动结果需要校对。
+```sh
+git clone https://github.com/anjing-le/anjing-englishx.git
+cd anjing-englishx
+python3 scripts/englishx.py doctor --kind speech
+bash scripts/preview.sh
+```
 
-macOS 14+ · 本地预览 · [安装与使用](GUIDE.zh-CN.md) · [数据与准确性](GUIDE.zh-CN.md#数据与准确性)
+默认使用本机已登录的 Codex CLI。模型名可以修改，也可以换成[兼容 Chat Completions 的服务](examples/README.md)或自己的命令行适配器。初次设置请读[使用指南](GUIDE.zh-CN.md)。
 
-<p align="center"><a href="assets/star-growth.json"><img src="assets/star-growth.png" width="100%" alt="共同成长：GitHub 真实加星日期与数量（UTC），仅统计当前仍在加星的用户，不含已取消的 Star。点击查看数据。" /></a></p>
+**每个人从空片库开始**。仓库不提供视频、个人学习记录、模型权重或账号。解析会将文本和必要的影视抽帧交给你选的服务，自动结果可校对。日常学习无需再次调用模型。媒体默认保存在本地，[私有备份](docs/private-backup.md)由你选择开启。
+
+[开发与验证](AGENTS.md) · [提示词](Sources/EnglishX/Resources/Processing) · [素材与许可](NOTICE.md)

@@ -3,7 +3,7 @@ import SwiftUI
 
 struct StudySplitMetrics {
     let availableHeight: CGFloat
-    init(contentHeight: CGFloat) { availableHeight = max(1, contentHeight - 30) }
+    init(contentHeight: CGFloat) { availableHeight = max(1, contentHeight - 22) }
     var minimumTop: CGFloat { min(180, availableHeight * 0.6) }
     var minimumBottom: CGFloat { min(112, availableHeight * 0.4) }
     func topHeight(fraction: Double) -> CGFloat {
@@ -17,7 +17,7 @@ struct StudySplitMetrics {
 
 struct StudyColumnMetrics {
     let availableWidth: CGFloat
-    init(contentWidth: CGFloat) { availableWidth = max(1, contentWidth - 36) }
+    init(contentWidth: CGFloat) { availableWidth = max(1, contentWidth - 18) }
     var minimumVideo: CGFloat { min(300, availableWidth * 0.5) }
     var minimumDialogue: CGFloat { min(280, availableWidth * 0.45) }
     func videoWidth(fraction: Double) -> CGFloat {
@@ -29,7 +29,34 @@ struct StudyColumnMetrics {
     func fraction(for width: CGFloat) -> Double { Double(clampWidth(width) / availableWidth) }
 }
 
+/// Notes have first claim on their measured content height; the saved split is
+/// a video preference, not a hard clipping limit on the learning material.
+struct StudyNoteLayout {
+    let noteHeight: CGFloat
+    let topHeight: CGFloat
+    init(metrics: StudySplitMetrics, preferredTop: CGFloat, contentHeight: CGFloat) {
+        let requested = contentHeight.isFinite && contentHeight > 0 ? contentHeight : 112
+        noteHeight = min(requested, max(1, metrics.availableHeight - metrics.minimumTop))
+        topHeight = min(preferredTop, max(1, metrics.availableHeight - noteHeight))
+    }
+}
+
 enum StudySplitAxis { case vertical, horizontal }
+
+struct StudyOpeningLayout {
+    let videoSize: CGSize
+    let dialogueTopInset: CGFloat
+    let dialogueHeight: CGFloat
+    init(videoWidth: CGFloat, topHeight: CGFloat, aspectRatio: CGFloat, paneHeight: CGFloat, noteHeight: CGFloat) {
+        let ratio = aspectRatio.isFinite && aspectRatio > 0 ? aspectRatio : 16.0 / 9.0
+        let height = min(topHeight, videoWidth / ratio)
+        videoSize = CGSize(width: min(videoWidth, topHeight * ratio), height: height)
+        // Center the visible group, not a notes frame containing unused space.
+        // Include the 18pt resize hit area and two 2pt stack gaps.
+        dialogueTopInset = max(0, (paneHeight - height - noteHeight - 22) / 2)
+        dialogueHeight = max(1, paneHeight - 2 * dialogueTopInset)
+    }
+}
 
 struct StudySplitHandle: NSViewRepresentable {
     var axis: StudySplitAxis = .vertical
@@ -60,6 +87,7 @@ final class SplitHandleView: NSView, WritingCursorProviding {
     private var startCoordinate: CGFloat = 0
     private var startSize: CGFloat = 0
     private var dragging = false
+    private var hovered = false
     var writingCursorRole: WritingCursorRole { axis == .vertical ? .splitResize : .columnResize }
     private var resizeCursor: NSCursor { axis == .vertical ? .resizeUpDown : .resizeLeftRight }
     private func coordinate(_ event: NSEvent) -> CGFloat {
@@ -69,6 +97,7 @@ final class SplitHandleView: NSView, WritingCursorProviding {
     override init(frame: NSRect) {
         super.init(frame: frame)
         cursorTracking = WritingCursorTracking(view: self)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
         setAccessibilityElement(true)
         setAccessibilityRole(.splitter)
         setAccessibilityLabel("上下区域分隔线")
@@ -81,6 +110,7 @@ final class SplitHandleView: NSView, WritingCursorProviding {
         startCoordinate = coordinate(event)
         startSize = primarySize
         dragging = true
+        needsDisplay = true
         resizeCursor.push()
     }
     override func mouseDragged(with event: NSEvent) {
@@ -92,6 +122,7 @@ final class SplitHandleView: NSView, WritingCursorProviding {
         guard dragging else { return }
         resize?(startSize + coordinate(event) - startCoordinate)
         dragging = false
+        needsDisplay = true
         finish?()
         NSCursor.pop()
         if let window { WritingCursors.update(in: window, at: window.mouseLocationOutsideOfEventStream) }
@@ -112,22 +143,8 @@ final class SplitHandleView: NSView, WritingCursorProviding {
         resize?(primarySize - 18); finish?(); return true
     }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
-    override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath()
-        if axis == .vertical {
-            let y = bounds.midY
-            path.move(to: NSPoint(x: 2, y: y))
-            path.curve(to: NSPoint(x: max(2, bounds.width - 2), y: y),
-                       controlPoint1: NSPoint(x: bounds.width * 0.33, y: y - 1),
-                       controlPoint2: NSPoint(x: bounds.width * 0.68, y: y + 1))
-        } else {
-            let x = bounds.midX
-            path.move(to: NSPoint(x: x, y: 2))
-            path.curve(to: NSPoint(x: x, y: max(2, bounds.height - 2)),
-                       controlPoint1: NSPoint(x: x - 1, y: bounds.height * 0.33),
-                       controlPoint2: NSPoint(x: x + 1, y: bounds.height * 0.68))
-        }
-        path.lineWidth = 1.6; path.lineCapStyle = .round
-        NSColor.labelColor.withAlphaComponent(0.26).setStroke(); path.stroke()
-    }
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
+    override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
 }

@@ -6,6 +6,9 @@ struct WordExplanation {
     let explanation: String
     var lemma: String? = nil
     var phrase: String? = nil
+    var pronunciationUK: String? = nil
+    var pronunciationUS: String? = nil
+    var learningUnit: ClipPackage.LearningUnit? = nil
 }
 
 // Hand-authored notes for the original mock dialogue, scoped to each sentence.
@@ -115,6 +118,7 @@ enum MockWordNotes {
 
 struct WordStudyDetail: View {
     @ObservedObject var model: LearningMockModel
+    var contentSizeChanged: (CGSize) -> Void = { _ in }
     private var line: DialogueLine { model.clip.lines[model.activeID] }
     private var wordID: Int { line.words.last(where: { model.time >= $0.start })?.id ?? 0 }
     private var word: TimedWord { line.words[wordID] }
@@ -123,10 +127,9 @@ struct WordStudyDetail: View {
         return MockWordNotes.clips[model.clipIndex][model.activeID][wordID]
     }
 
-    @State private var detailsVisible = false
-    private var surface: String { word.text.trimmingCharacters(in: .punctuationCharacters) }
+    private var surface: String { note.learningUnit?.text ?? word.text.trimmingCharacters(in: .punctuationCharacters) }
     private var expandedForm: String? {
-        guard let lemma = note.lemma, !lemma.isEmpty, lemma.lowercased() != surface.lowercased() else { return nil }
+        guard note.learningUnit == nil, let lemma = note.lemma, !lemma.isEmpty, lemma.lowercased() != surface.lowercased() else { return nil }
         return lemma
     }
     private var contraction: Bool {
@@ -134,64 +137,78 @@ struct WordStudyDetail: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 22) {
-                        wordHeading
-                        meaning
-                    }
-                    VStack(alignment: .leading, spacing: 7) {
-                        wordHeading
-                        meaning
-                    }
+        quietScroll {
+            VStack(alignment: .leading, spacing: 12) {
+                if let sentence = model.currentSentence {
+                    ChineseTranslationLine(sentence: sentence, time: model.time)
+                        .font(EditorialTypography.text(18)).handwrittenInk().lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(note.explanation)
-                    .font(.system(size: 16))
-                    .foregroundStyle(Palette.ink.opacity(0.84))
-                    .lineSpacing(6)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button { detailsVisible.toggle() } label: {
-                    HStack(spacing: 7) {
-                        Text(detailsVisible ? "收起用法" : "用法细节")
-                        Image(systemName: detailsVisible ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9, weight: .medium))
-                    }
-                    .font(.system(size: 12)).foregroundStyle(Palette.muted)
-                    .padding(.vertical, 4).contentShape(Rectangle())
+                wordDetails
+            }.padding(.horizontal, 8).padding(.top, 4)
+        }
+        .transaction { $0.animation = nil }
+    }
+    private var wordDetails: some View {
+            VStack(alignment: .leading, spacing: 9) {
+                summary
+                if contraction, let expandedForm {
+                    Text(expandedForm).font(EditorialTypography.text(15)).handwrittenInk().foregroundStyle(Palette.muted)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(detailsVisible ? "收起词性与用法细节" : "展开词性与用法细节")
-                if detailsVisible {
-                    VStack(alignment: .leading, spacing: 10) {
-                        detailRow("词性", note.partOfSpeech)
-                        if let expandedForm { detailRow(contraction ? "完整写法" : "原形", expandedForm) }
-                        if let phrase = note.phrase, !phrase.isEmpty, !contraction {
-                            detailRow("搭配", phrase)
-                        }
-                    }
-                    .padding(.leading, 2)
+                if let phrase = note.phrase, !phrase.isEmpty, !contraction, note.learningUnit == nil,
+                   !note.explanation.contains(phrase) {
+                    Text(phrase).font(EditorialTypography.text(15)).handwrittenInk().foregroundStyle(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background { QuietScrollChrome() }
-        }
-        .scrollIndicators(.hidden)
-        .transaction { $0.animation = nil }
+    }
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 16) { wordHeading; meaning }
+                VStack(alignment: .leading, spacing: 7) { wordHeading; meaning }
+            }
+            pronunciation
+            Text(note.learningUnit?.explanationZh ?? note.explanation).font(EditorialTypography.text(16)).handwrittenInk().foregroundStyle(Palette.ink.opacity(0.94))
+                .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private func quietScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content().fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 6)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear
+                            .onAppear { contentSizeChanged(geometry.size) }
+                            .onChange(of: geometry.size) { _, size in contentSizeChanged(size) }
+                    }
+                }
+                .background { QuietScrollChrome() }
+        }.scrollIndicators(.hidden)
     }
 
     private var meaning: some View {
-        Text(note.meaning).font(.system(size: 22, weight: .medium)).foregroundStyle(Palette.ink)
+        Text(note.learningUnit?.meaningZh ?? note.meaning).font(EditorialTypography.text(18)).handwrittenInk().foregroundStyle(Palette.ink)
             .fixedSize(horizontal: false, vertical: true)
     }
     private var wordHeading: some View {
-        Text(surface).font(.custom("AvenirNext-Medium", size: 31)).foregroundStyle(Palette.spoken)
+        Text(surface).font(EditorialTypography.text(32)).handwrittenInk().foregroundStyle(Palette.spoken)
     }
-    private func detailRow(_ label: String, _ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text(label).foregroundStyle(Palette.muted).frame(width: 58, alignment: .leading)
-            Text(text).foregroundStyle(Palette.ink.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
-        }.font(.system(size: 13))
+    @ViewBuilder private var pronunciation: some View {
+        let uk = note.learningUnit?.ipaUK ?? note.pronunciationUK ?? ""
+        let us = note.learningUnit?.ipaUS ?? note.pronunciationUS ?? ""
+        if !uk.isEmpty || !us.isEmpty {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 16) { pronunciationLabels(uk: uk, us: us) }
+            VStack(alignment: .leading, spacing: 5) { pronunciationLabels(uk: uk, us: us) }
+        }
+        .font(.system(size: 13)).foregroundStyle(Palette.muted)
+        .help("模型生成的标准参考音标，尚待核对；不表示已检测视频实际口音、弱读或连读。")
+        }
+    }
+    @ViewBuilder private func pronunciationLabels(uk: String, us: String) -> some View {
+        if !uk.isEmpty { Text("英 /\(uk)/") }
+        if !us.isEmpty { Text("美 /\(us)/") }
     }
 }

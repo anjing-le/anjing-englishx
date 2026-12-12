@@ -62,7 +62,7 @@ struct PaperChoice: View {
         } label: {
             HStack(spacing: 10) {
                 Text(options.first(where: { $0.value == value })?.label ?? value)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium))
+                Image(systemName: "chevron.down").font(EditorialTypography.text(9)).handwrittenInk()
             }
             .font(.system(size: compact ? 12 : 13))
             .foregroundStyle(Palette.ink)
@@ -101,9 +101,9 @@ struct PaperMenuLayer: View {
                             ForEach(Array(request.options.enumerated()), id: \.element.id) { index, option in
                                 Button { menus.choose(index) } label: {
                                     HStack(spacing: 10) {
-                                        Image(systemName: "checkmark").font(.system(size: 11, weight: .medium))
+                                        Image(systemName: "checkmark").font(EditorialTypography.text(11)).handwrittenInk()
                                             .opacity(option.value == request.selected ? 1 : 0)
-                                        Text(option.label).font(.system(size: 13))
+                                        Text(option.label).font(EditorialTypography.text(13)).handwrittenInk()
                                         Spacer(minLength: 0)
                                     }
                                     .foregroundStyle(Palette.ink)

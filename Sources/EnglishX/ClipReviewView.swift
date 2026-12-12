@@ -15,7 +15,7 @@ struct ClipReviewView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text(model.package.name).font(.system(size: 15, weight: .medium))
+                    Text(model.package.name).font(EditorialTypography.text(15)).handwrittenInk()
                     LocalVideoView(player: model.player)
                         .aspectRatio(16.0 / 9.0, contentMode: .fit).frame(maxHeight: 190)
                         .clipShape(PencilOutline(radius: 12))
@@ -30,10 +30,10 @@ struct ClipReviewView: View {
             }.scrollIndicators(.hidden)
             VStack(alignment: .leading, spacing: 8) {
                 if let validation = model.validation {
-                    Text(validation).font(.system(size: 12)).foregroundStyle(Palette.spoken)
+                    Text(validation).font(EditorialTypography.text(12)).handwrittenInk().foregroundStyle(Palette.spoken)
                 }
                 if !model.status.isEmpty {
-                    Text(model.status).font(.system(size: 12)).foregroundStyle(model.failed ? Palette.spoken : Palette.muted)
+                    Text(model.status).font(EditorialTypography.text(12)).handwrittenInk().foregroundStyle(model.failed ? Palette.spoken : Palette.muted)
                 }
                 HStack(spacing: 16) {
                     if model.saving {
@@ -43,10 +43,10 @@ struct ClipReviewView: View {
                             .buttonStyle(PaintedButtonStyle(color: Palette.yellow))
                             .disabled(!model.changed || model.validation != nil)
                     }
-                    Text("生成新版本，保留原片段").font(.system(size: 11)).foregroundStyle(Palette.muted)
+                    Text("生成新版本，保留原片段").font(EditorialTypography.text(11)).handwrittenInk().foregroundStyle(Palette.muted)
                     if model.changed && !model.saving {
                         Button("还原修改") { model.resetDraft() }.buttonStyle(.plain)
-                            .font(.system(size: 12)).foregroundStyle(Palette.muted)
+                            .font(EditorialTypography.text(12)).handwrittenInk().foregroundStyle(Palette.muted)
                     }
                 }
             }
@@ -63,7 +63,7 @@ struct ClipReviewView: View {
         Button(model.playing ? "暂停" : "听这句") {
             if model.playing { model.stopPreview() } else { model.preview() }
         }.buttonStyle(PaintedButtonStyle(color: Palette.sage))
-        Text("\(model.selected + 1) / \(model.lines.count)").font(.system(size: 12)).foregroundStyle(Palette.muted)
+        Text("\(model.selected + 1) / \(model.lines.count)").font(EditorialTypography.text(12)).handwrittenInk().foregroundStyle(Palette.muted)
     }
 }
 
@@ -84,7 +84,7 @@ private struct ReviewLineEditor: View {
                     model.lines[index].speakerConfirmed.toggle()
                 } label: {
                     Text(line.speakerConfirmed ? "已确认" : "确认角色")
-                        .font(.system(size: 12)).foregroundStyle(Palette.ink)
+                        .font(EditorialTypography.text(12)).handwrittenInk().foregroundStyle(Palette.ink)
                         .padding(.horizontal, 10).padding(.vertical, 9)
                         .background(Palette.sage.opacity(line.speakerConfirmed ? 0.5 : 0.18), in: Capsule())
                 }.buttonStyle(.plain)
@@ -96,17 +96,17 @@ private struct ReviewLineEditor: View {
                 Button("更新词表") { model.syncWords() }.buttonStyle(PaintedButtonStyle(color: Palette.sage))
             }
             Text("时间单位为秒；点词试听。增加或删减单词后，空白时间需要手动补齐。")
-                .font(.system(size: 11)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+                .font(EditorialTypography.text(11)).handwrittenInk().foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Text("单词").frame(maxWidth: .infinity, alignment: .leading)
                 Text("开始").frame(width: 76)
                 Text("结束").frame(width: 76)
-            }.font(.system(size: 11)).foregroundStyle(Palette.muted)
+            }.font(EditorialTypography.text(11)).handwrittenInk().foregroundStyle(Palette.muted)
             VStack(spacing: 8) {
                 ForEach(Array(line.words.enumerated()), id: \.element.id) { offset, word in
                     HStack(spacing: 10) {
                         Button(word.text) { model.preview(from: Double(word.start), to: Double(word.end)) }
-                            .buttonStyle(.plain).font(.system(size: 14))
+                            .buttonStyle(.plain).font(EditorialTypography.text(14)).handwrittenInk()
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityLabel("试听单词 " + word.text)
                             .disabled(Double(word.start) == nil || Double(word.end) == nil)
@@ -127,7 +127,7 @@ private struct ReviewLineEditor: View {
             }
             if model.lines.indices.contains(index + 1) {
                 Button("与下一句合并") { model.mergeNext() }
-                    .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Palette.muted)
+                    .buttonStyle(.plain).font(EditorialTypography.text(12)).handwrittenInk().foregroundStyle(Palette.muted)
                     .disabled(unsynced)
             }
         }.disabled(model.saving)
@@ -152,7 +152,7 @@ private struct ReviewLineEditor: View {
 
 private extension View {
     func reviewField(empty: Bool) -> some View {
-        self.textFieldStyle(.plain).font(.system(size: 13)).tint(Palette.ink)
+        self.textFieldStyle(.plain).font(EditorialTypography.text(13)).handwrittenInk().tint(Palette.ink)
             .padding(.horizontal, 10).padding(.vertical, 9)
             .background(Palette.paper.opacity(empty ? 0 : 0.8), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.7), lineWidth: 0.8))

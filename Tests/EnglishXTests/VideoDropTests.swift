@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 final class VideoDropTests: XCTestCase {
     func testProcessingDoesNotAcceptAnotherDrop() async {
         await MainActor.run {
-            let model = ProcessingSettingsModel(); model.processing = true
+            let model = ProcessingSettingsModel(restoreTask: false); model.processing = true
             let provider = NSItemProvider(item: URL(fileURLWithPath: "/tmp/unused.mp4") as NSURL, typeIdentifier: UTType.fileURL.identifier)
             XCTAssertFalse(model.acceptDrop([provider]))
             XCTAssertNil(model.video)
@@ -23,7 +23,7 @@ final class VideoDropTests: XCTestCase {
         process.arguments = ["-nostdin", "-y", "-f", "lavfi", "-i", "color=c=blue:s=160x90:r=10:d=1", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "1", "-c:v", "libx264", "-c:a", "aac", "-pix_fmt", "yuv420p", url.path]
         process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
         try process.run(); process.waitUntilExit(); XCTAssertEqual(process.terminationStatus, 0)
-        let model = await MainActor.run { ProcessingSettingsModel() }
+        let model = await MainActor.run { ProcessingSettingsModel(restoreTask: false) }
         let accepted = await MainActor.run {
             model.acceptDrop([NSItemProvider(item: url as NSURL, typeIdentifier: UTType.fileURL.identifier)])
         }

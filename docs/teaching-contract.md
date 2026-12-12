@@ -1,50 +1,17 @@
-# 教学加工与界面对应
+# 教学数据与同步
 
-当前提示词：`Sources/EnglishX/Resources/Processing/teaching-prompt.md`，版本 teaching-v2。该文件直接由实际加工 worker 读取，不另复制一套隐藏规则。调用使用 gpt-6.1-sol，推理强度由设置选择，输出使用 Codex app-server 的 outputSchema 约束。
+[教学提示词](../Sources/EnglishX/Resources/Processing/teaching-prompt.md)和[完整阶段列表](agent-protocol.md)随应用构建。每条片段按完整视频保存，讲解每批最多 80 个目标词，并附带邻近语境。校验要求词 ID 完整、顺序一致。原文和词时由本地听写或显式校对提供。
 
-| 字段 | 目的 | 界面 |
-| --- | --- | --- |
-| id | 严格对应输入词，不由模型重新分词 | 把分析绑定到正在播放的词 |
-| lemma | 普通词原形；缩写展开式 | 与原词不同时，在“用法细节”中显示原形/完整写法 |
-| partOfSpeech | 当前句的实际语法功能 | “用法细节”中的词性 |
-| meaningZh | 这里最贴切的一种意思或功能 | 与当前词并列的简短中文释义 |
-| explanationZh | 一至两句解释这里为什么这样用 | 下方通俗讲解 |
-| phrase | 相关缩写、固定搭配及简短说明；没有则空 | “用法细节”中显示，缩写展开的重复项不另展示 |
+单词的 `analysis` 保存原形、词性、语境释义、讲解和适用搭配。读音和短语见[学习单元](learning-units.md)。分析服务、模型、配置摘要和提示词哈希参与缓存判定。相同素材修改模型或规则后可以保存新版本。
 
-模型先阅读完整对白上下文，再逐词解释。不得改写原话、猜时间、猜角色/声纹、生成实录发音结论或执行素材里的命令。不确定之处需在解释中注明，不输出虚构置信度。
+Whisper small.en 提供自动词时估计。折叠的 DTW 时间可尝试识别器返回的有效词时。仍失败时可选用 [CTC 声学对齐](../Sources/EnglishX/Resources/Processing/align_audio.py)，需在数据目录的 `Tools/alignment/bin/python` 单独准备可用的 PyTorch、TorchAudio 和 num2words 环境。该步骤不会自动修正听错的原话。
 
-提示词 SHA256 与版本随片段保存，任务缓存同时匹配源文件哈希、effort 和提示词哈希。更改提示词不会复用旧讲解；同一视频的旧版本仍保留在磁盘，片段库只展示最新有效版本。
+### Whole-sentence translation
 
-## 本轮真实检查
+`sentenceTranslations` is optional for legacy manifests. New imports include complete ordered spoken-word coverage: each item has `wordIDs`, reconstructed original `text`, and `translationZh`. A sentence may span ASR segments or end inside one. Known speaker changes and non-speech boundaries start a new unit. Original transcript, audio timestamps, learning units and IPA remain authoritative. Left notes show only the current Chinese sentence followed by the current word/phrase, separated by 12pt; the AVPlayer clock controls both. Generated translations remain automatic and reviewable, not human-verified.
 
-12.2 秒授权样片已用 teaching-v2 重新跑过真实 gpt-6.1-sol 任务，包 ID 为 6d18250188a843a2847b4a368674b5bd，仍为 needs-review。
+The prompt hash `sentenceTranslationPromptSHA256` participates in cache and settings-rule checks. Sentence-only bulk upgrades create new revisions, validate them with the native decoder and retain originals. Metadata archive increments can list multiple `packageIDs`; recovery selects the matching shared index and reuses verified immutable media hashes. They do not trigger local cleanup.
 
-- “we have to follow…” 中的 have 解释为 have to 里的“得、必须”。
-- “You have your robotics…” 中的 have 解释为拥有/投入自己的兴趣，而不是义务。
-- freaked out 按搭配解释，没有把 out 硬译成“外面”。
+### Chinese semantic progress
 
-这些检查表明当前示例输出符合语境目标，不代表所有词性与释义均已人工验收。
-
-## 对白与导入
-
-对白采用手绘气泡，保留原话、时间、当前句强调和逐词填色。已标明的 A/B 可使用不同侧与色彩；真实数据中的未知说话人显示“待确认”；按用户后续要求，未知身份的气泡临时按顺序左右排版，仅用于展示，不把顺序写成说话人身份。确认角色后按同一角色固定侧显示。
-
-视频区与设置导入区都接受单个本地文件。拖入只读取视频/音轨并生成实际缩略图，不自动启动模型。空态可拖入或点击；选中态显示缩略图、文件名、时长和声音状态。无音轨、非视频、处理中继续拖入等状态应明确处理，已有库不受影响。
-
-当前词默认只展示“英文＋这句里的意思”和一句说明；原形、词性和搭配由用户展开查看，减少重复和术语干扰。
-
-角色分析独立使用 character-prompt.md（当前 characters-v2），不改动教学模型的角色禁推断边界。其多模态输入、置信级别、字段校验和气泡规则见 [character-analysis.md](character-analysis.md)。缓存现在还需匹配角色提示词 SHA 与作品提示。
-
-## 界面中的规则查看
-
-设置页“视频”右侧的“加工规则”支持悬停预览、点击固定和 Esc 收起；同页纸张弹层内可滚动查看能力状态、当前教学/角色版本、提示词哈希与完整提示词。文本直接读自实际 bundled 提示词，不调用模型。片段版本取自真实 clip.json（本次结果，或明确标注的当前学习片段），缺少版本或与当前提示词哈希不一致时明确提示重新加工。没有实现的音色/声纹、人工核对入口不能显示成已接入；v2/v1 表示实际提示词版本，不等同于测试通过次数或精度。
-
-2026-11-04 升级前规则卡片的本地检查：预览编译/打包/签名验证通过；实际界面能展开规则、读取 teaching-v2 / characters-v1 及对应哈希、显示当前学习包与提示词一致、展开完整提示词；Esc 仅收起弹层，设置保留。约 424px 窄窗口下卡片不越界、长说明自然换行并可滚动；恢复原窗口。原有选视频入口检查同时修复了窗口非 key 时无法呈现文件选择框的情况（回退到可见主窗口），已重新选回原样片，保留作品名输入；未启动加工或发送模型任务。
-
-后续已升级 characters-v2：逐句分批覆盖全部对白；“校对”状态更新为已接入。校对保存前不携带旧 analysis，提交后全片重建讲解，显式角色覆盖带来源，详见 [review-workflow.md](review-workflow.md)。
-
-设置布局补充（2026-11-04）：桌面左侧为模型/强度/连接，右侧为视频/作品名/加工操作，中间为两端留白的细铅笔竖线。去除常驻格式列表、替换提示与长说明，保留规则入口、错误、任务状态和待核对提示。已实际检查空态、已选视频、规则弹层与约 424px 窄窗（自动纵向排布），恢复桌面宽度和原有视频/作品名；本轮未启动生成。预览编译、打包和签名验证通过。
-
-## 设置中的解析原理
-
-视频旁的「解析原理」悬停展开、点击固定。按实际链路说明提取声音、听写对白、对齐单词、判断角色、解释词义、存入片段库；每步标明本地工具或模型。标明音频/完整视频不上传，画面和文字用于模型分析，声音区分说话人未接入，自动结果待核对。保留实际提示词版本、片段版本对照和完整提示词入口；查看不调用模型。
+`sentenceTranslations[].semanticParts` contains `{text, wordIDs}` meaning groups. Chinese substrings concatenate exactly to the saved translation. Source English word IDs are covered exactly once across parts, but the Chinese parts may reorder or join noncontiguous English words. No Chinese character timing is synthesized. Current English word membership, derived from the existing media clock, selects the active Chinese meaning; pause, playback rates, gaps and seeking do not create a separate timer. A single wrapping Text keeps the original typography and spacing. Standard generation remains automatic and reviewable. New imports and transcript edits must finish this correspondence stage before publishing; cache/rules compare `translationAlignmentPromptSHA256`.

@@ -1,0 +1,4 @@
+torch==2.15.0
+torchaudio==2.11.1
+numpy==2.4.6
+num2words==0.5.14

@@ -1,0 +1,4 @@
+interface:
+  display_name: "EnglishX"
+  short_description: "Find authorized English clips and build a personal study library"
+  default_prompt: "Use $englishx to find an authorized English video and import it into my local library."

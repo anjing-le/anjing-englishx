@@ -2,6 +2,24 @@ import AppKit
 import SwiftUI
 
 @main
+enum EnglishXEntry {
+    @MainActor static func main() {
+        let arguments = CommandLine.arguments
+        if arguments.dropFirst().first == "--verify-import" {
+            guard arguments.count == 3 else { exit(2) }
+            do {
+                let report = try ImportVerification.inspect(URL(fileURLWithPath: arguments[2]))
+                print(String(decoding: try JSONEncoder().encode(report), as: UTF8.self))
+            } catch {
+                print(#"{"ok":false,"error":"无法验证片段、时间轴或中文跟读数据。"}"#)
+                exit(1)
+            }
+            return
+        }
+        EnglishXApp.main()
+    }
+}
+
 struct EnglishXApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     var body: some Scene {
@@ -9,13 +27,17 @@ struct EnglishXApp: App {
             .commands {
                 CommandGroup(replacing: .newItem) {
                     Button("显示 EnglishX") { delegate.showWindow() }
+                    Button("回到首页") { delegate.openHome() }
+                        .keyboardShortcut("h", modifiers: [.command, .shift])
+                    Button("显示／收起片段库") { delegate.toggleLibrary() }
+                        .keyboardShortcut("l", modifiers: [.command, .shift])
                 }
                 CommandGroup(replacing: .appSettings) {
                     Button("设置…") { delegate.openSettings() }
                         .keyboardShortcut(",", modifiers: .command)
                 }
                 CommandGroup(after: .windowArrangement) {
-                    Button("关闭窗口") { NSApp.keyWindow?.performClose(nil) }
+                    Button("关闭窗口") { delegate.closeWindow() }
                         .keyboardShortcut("w", modifiers: .command)
                     Button("最小化") { NSApp.keyWindow?.performMiniaturize(nil) }
                         .keyboardShortcut("m", modifiers: .command)
@@ -37,8 +59,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pointerMonitor: Any?
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        if let name = Bundle.main.object(forInfoDictionaryKey: "EnglishXTransparentIcon") as? String,
+           let url = Bundle.main.resourceURL?.appendingPathComponent(name),
+           let image = NSImage(contentsOf: url) {
+            NSApp.applicationIconImage = image
+        }
+        Task { await RemoteMedia.refresh(); model.refreshLibraryInBackground() }
         processing.onImported = { [weak self] id in self?.model.refreshLibrary(selectPackage: id) }
         let window = PaperWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760))
+        window.appearance = NSAppearance(named: .darkAqua)
         window.onClose = { [weak self] in
             self?.model.isPlaying = false
             self?.processing.review?.stopPreview()
@@ -46,7 +75,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.processing.rules.close()
         }
         let paper = PaperView(frame: NSRect(x: 0, y: 0, width: 1100, height: 760))
-        let host = NSHostingView(rootView: EnglishXRootView(route: route, learning: model, processing: processing, menus: menus))
+        let host = NSHostingView(rootView: EnglishXRootView(route: route, learning: model, processing: processing, menus: menus,
+            returnHome: { [weak self] in self?.openHome() }).preferredColorScheme(.dark))
         host.frame = paper.bounds
         host.autoresizingMask = [.width, .height]
         paper.addSubview(host, positioned: .below, relativeTo: paper.subviews.first)
@@ -56,15 +86,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return event
         }
         keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.window === self.window else { return event }
+            guard let self else { return event }
             // Borderless windows cannot rely on SwiftUI's menu shortcut routing.
             // Leave sheets to AppKit so Cmd+W never closes their parent window.
-            if event.keyCode == 13,
+            if let window = self.window,
+               event.window === window || window.isKeyWindow,
+               event.keyCode == 13,
                event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
                self.window?.attachedSheet == nil {
-                self.window?.performClose(nil)
+                window.performClose(nil)
                 return nil
             }
+            guard event.window === self.window else { return event }
             guard
                   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
                   self.window?.attachedSheet == nil else { return event }
@@ -84,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return event
             }
+            guard !self.route.homeVisible else { return event }
             if let editor = self.window?.firstResponder as? NSTextView,
                editor.isEditable || editor.hasMarkedText() { return event }
             if self.window?.firstResponder is NSSlider { return event }
@@ -102,7 +136,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.window = window
         showWindow()
     }
-    func applicationWillTerminate(_ notification: Notification) { processing.cancelProcessing() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // A terminal agent may have added a clip while the app was in the background.
+        model.refreshLibraryInBackground()
+    }
+    func applicationWillTerminate(_ notification: Notification) { processing.cancelProcessing(); RemoteMediaProcesses.shared.stop() }
+    func closeWindow() { window?.performClose(nil) }
+    func openHome() {
+        processing.review?.stopPreview()
+        processing.rules.close()
+        menus.close()
+        route.showHome(learning: model)
+        window?.makeFirstResponder(nil)
+    }
+    func toggleLibrary() {
+        guard !route.settingsVisible else { return }
+        if route.homeVisible {
+            guard !model.clips.isEmpty else { return }
+            route.homeVisible = false
+            model.refreshLibraryInBackground()
+            model.libraryVisible = true
+            return
+        }
+        if !model.libraryVisible { model.refreshLibraryInBackground() }
+        model.libraryVisible.toggle()
+    }
+
     func openSettings() {
         model.isPlaying = false
         model.libraryVisible = false
@@ -139,6 +198,18 @@ final class PaperWindow: NSWindow {
     }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Command shortcuts can be dispatched before ordinary keyDown monitors,
+        // especially when an AppKit text field or native split handle has focus.
+        if event.type == .keyDown,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "w",
+           attachedSheet == nil {
+            performClose(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
     override func performClose(_ sender: Any?) { if attachedSheet == nil { close() } }
     override func close() {
         onClose?()
@@ -189,7 +260,8 @@ final class PaperView: NSView {
     required init?(coder: NSCoder) { nil }
     override func layout() {
         super.layout()
-        dragRegion.frame = NSRect(x: 12, y: 0, width: max(0, bounds.width - 24), height: 28)
+        // Reserve the upper-left hover navigation area for its actual buttons.
+        dragRegion.frame = NSRect(x: 116, y: 0, width: max(0, bounds.width - 128), height: 28)
     }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -197,9 +269,9 @@ final class PaperView: NSView {
     }
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        (dark ? NSColor(calibratedWhite: 0.105, alpha: 1) : NSColor(calibratedRed: 0.99, green: 0.987, blue: 0.975, alpha: 1)).setFill()
+        (dark ? NSColor(calibratedRed: 0.118, green: 0.122, blue: 0.114, alpha: 1) : NSColor(calibratedRed: 0.99, green: 0.987, blue: 0.975, alpha: 1)).setFill()
         bounds.fill()
-        Self.texture?.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: dark ? 0.035 : 0.32)
+        Self.texture?.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: dark ? 0.012 : 0.32)
     }
 }
 

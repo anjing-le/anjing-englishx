@@ -33,6 +33,21 @@ struct DialogueLine: Identifiable {
     }
 }
 
+struct StudyTranslationPart {
+    let text: String
+    let words: [TimedWord]
+}
+
+struct StudySentence {
+    let start: Double
+    let translation: String
+    var parts: [StudyTranslationPart] = []
+    func activePart(at time: Double) -> Int? {
+        guard let word = parts.lazy.flatMap(\.words).filter({ time >= $0.start }).max(by: { $0.id < $1.id }) else { return nil }
+        return parts.firstIndex { $0.words.contains { $0.id == word.id } }
+    }
+}
+
 struct StudyClip: Identifiable {
     let id: Int
     let name: String
@@ -41,12 +56,23 @@ struct StudyClip: Identifiable {
     let tint: Color
     let lines: [DialogueLine]
     var mediaURL: URL? = nil
+    var remoteAsset: RemoteVideoAsset? = nil
+    var thumbnailURL: URL? = nil
     var notes: [[WordExplanation]]? = nil
     var attribution: ClipPackage.Attribution? = nil
     var packageID: String? = nil
+    var isSpeech = false
+    var pronunciationReferenceAccent: String? = nil
+    var sentenceTranslations: [StudySentence] = []
+
+    func sentence(at time: Double) -> StudySentence? {
+        sentenceTranslations.last(where: { time >= $0.start }) ?? sentenceTranslations.first
+    }
+    func translation(at time: Double) -> String? { sentence(at: time)?.translation }
 
     func isTrailing(_ line: DialogueLine) -> Bool {
         // Unknown alternation is visual only; identified characters keep their first-appearance side.
+        if isSpeech { return false }
         guard line.speaker != "未标注" else { return line.id % 2 == 1 }
         var identities: [String] = []
         for item in lines where item.speaker != "未标注" {
@@ -87,28 +113,103 @@ final class LearningMockModel: ObservableObject {
     @Published var speed: Double = 1 {
         didSet { if isPlaying { player?.rate = Float(speed) } }
     }
-    @Published private(set) var clips = StudyClip.examples
+    @Published private(set) var clips: [StudyClip] = []
     @Published private(set) var player: AVPlayer?
+    @Published private(set) var videoAspectRatio: CGFloat = 16.0 / 9.0
+    @Published private(set) var mediaError: String?
+    @Published private(set) var mediaLoading = false
+    private var stream: RemoteVideoStream?
+    private var mediaTask: Task<Void, Never>?
+    private var itemStatus: NSKeyValueObservation?
     private var playerObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var observingPlayer = false
     private var seeking = false
     private var seekID = UUID()
-    init(loadLibrary: Bool = true) { if loadLibrary { refreshLibrary() } }
-    func refreshLibrary(selectPackage: String? = nil) {
-        let stored = ClipLibrary.load()
+    private var libraryRefresh: Task<Void, Never>?
+    init(loadLibrary: Bool = true) {
+        if loadLibrary { refreshLibrary() } else { clips = StudyClip.examples }
+    }
+    func refreshLibrary(selectPackage: String? = nil, preservingPlayback: Bool = false) {
+        libraryRefresh?.cancel()
+        libraryRefresh = nil
+        updateLibrary(with: ClipLibrary.load(), selectPackage: selectPackage, preservingPlayback: preservingPlayback)
+    }
+    func refreshLibraryInBackground(loader: @escaping @Sendable () -> [StudyClip] = { ClipLibrary.load() }) {
+        guard libraryRefresh == nil else { return }
+        libraryRefresh = Task { [weak self] in
+            let stored = await Task.detached(priority: .utility) { loader() }.value
+            guard !Task.isCancelled, let self else { return }
+            self.updateLibrary(with: stored, preservingPlayback: true)
+            self.libraryRefresh = nil
+        }
+    }
+    func updateLibrary(with stored: [StudyClip], selectPackage: String? = nil, preservingPlayback: Bool = false) {
+        let oldClipID = clips.indices.contains(clipIndex) ? clips[clipIndex].id : nil
         let oldPackage = clips.indices.contains(clipIndex) ? clips[clipIndex].packageID : nil
-        clips = StudyClip.examples + stored
+        clips = stored
         if let target = selectPackage ?? oldPackage, let index = clips.firstIndex(where: { $0.packageID == target }) {
-            select(index)
-        } else if !stored.isEmpty { select(StudyClip.examples.count) }
+            if preservingPlayback, selectPackage == nil { clipIndex = index }
+            else { select(index) }
+        } else if preservingPlayback, let index = clips.firstIndex(where: { $0.id == oldClipID }) {
+            clipIndex = index
+        } else if !stored.isEmpty { select(0) }
+        else {
+            isPlaying = false; clipIndex = 0; time = 0
+            configurePlayer()
+        }
     }
     private func configurePlayer() {
         if let playerObserver { player?.removeTimeObserver(playerObserver); self.playerObserver = nil }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
-        player?.pause(); player = nil
-        guard let url = clip.mediaURL else { return }
-        let current = AVPlayer(url: url); player = current
+        player?.pause(); player = nil; itemStatus = nil
+        mediaTask?.cancel(); mediaTask = nil; stream?.stop(); stream = nil
+        mediaError = nil; mediaLoading = false
+        guard !clips.isEmpty, let url = clip.mediaURL else { return }
+        if !FileManager.default.fileExists(atPath: url.path), let asset = clip.remoteAsset {
+            mediaLoading = true
+            let package = clip.packageID
+            mediaTask = Task { [weak self] in
+                do {
+                    let stream = try await RemoteVideoStream.start(asset)
+                    guard !Task.isCancelled, let self, self.clip.packageID == package else { stream.stop(); return }
+                    self.stream = stream; self.mediaLoading = false
+                    self.attachPlayer(url: stream.url)
+                    self.seekPlayer(to: self.time)
+                    if self.isPlaying { self.player?.playImmediately(atRate: Float(self.speed)) }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self?.mediaLoading = false; self?.mediaError = error.localizedDescription; self?.isPlaying = false
+                }
+            }
+            return
+        }
+        attachPlayer(url: url)
+    }
+    func retryMedia() { configurePlayer(); if player != nil { seekPlayer(to: time) } }
+    private func attachPlayer(url: URL) {
+        let item = AVPlayerItem(url: url); item.preferredForwardBufferDuration = 10
+        let current = AVPlayer(playerItem: item); player = current
+        itemStatus = item.observe(\.status, options: [.new]) { [weak self, weak current] item, _ in
+            guard item.status == .failed else { return }
+            Task { @MainActor in
+                guard let self, self.player === current else { return }
+                self.mediaError = "视频读取失败，点击重试。"; self.isPlaying = false
+            }
+        }
+        videoAspectRatio = 16.0 / 9.0
+        Task { @MainActor [weak self, weak current] in
+            guard let current else { return }
+            do {
+                let tracks = try await current.currentItem?.asset.loadTracks(withMediaType: .video)
+                guard let track = tracks?.first else { return }
+                let size = try await track.load(.naturalSize)
+                let transform = try await track.load(.preferredTransform)
+                let display = size.applying(transform)
+                guard self?.player === current, abs(display.height) > 0, abs(display.width) > 0 else { return }
+                self?.videoAspectRatio = abs(display.width / display.height)
+            } catch { /* Keep the initial ratio until a readable video track is available. */ }
+        }
         playerObserver = current.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1.0/30, preferredTimescale: 600), queue: .main) { [weak self, weak current] value in
             Task { @MainActor in
                 guard let self, self.player === current, !self.seeking else { return }
@@ -137,11 +238,12 @@ final class LearningMockModel: ObservableObject {
     @Published var controlFocused = false
     @Published var keyboardNavigating = false
     @Published var menuTracking = false
+    @Published var dialoguePreviewTime: Double?
     @Published var scrubbing = false
     @Published private var transientControls = false
     private var hideAfter = Date.distantPast
     private var lastTick = Date()
-    var controlsVisible: Bool { videoHovered || (controlFocused && keyboardNavigating) || menuTracking || scrubbing || transientControls }
+    var controlsVisible: Bool { videoHovered || (controlFocused && keyboardNavigating) || menuTracking || scrubbing }
     func revealControls(for duration: TimeInterval = 1.8) {
         hideAfter = Date().addingTimeInterval(duration)
         if !transientControls { transientControls = true }
@@ -151,16 +253,27 @@ final class LearningMockModel: ObservableObject {
         if !hovering { revealControls(for: 0.45) }
     }
     var clip: StudyClip { clips[clipIndex] }
-    var activeID: Int { clip.lines.last(where: { time >= $0.start })?.id ?? 0 }
+    var currentSentence: StudySentence? {
+        guard !clips.isEmpty else { return nil }
+        return clip.sentence(at: time)
+    }
+    var currentSentenceTranslation: String? {
+        guard !clips.isEmpty else { return nil }
+        return clip.translation(at: time)
+    }
+    var activeID: Int { clips.isEmpty ? 0 : (clip.lines.last(where: { time >= $0.start })?.id ?? 0) }
     func select(_ index: Int) {
         guard clips.indices.contains(index) else { return }
+        dialoguePreviewTime = nil
         isPlaying = false; clipIndex = index; configurePlayer(); time = 0
     }
     func toggle() {
+        guard !clips.isEmpty else { return }
         if time >= clip.duration { time = 0 }
         isPlaying.toggle(); lastTick = Date(); revealControls()
     }
     func jump(_ delta: Double, reveal: Bool = true) {
+        guard !clips.isEmpty else { return }
         if reveal { revealControls() }
         time = min(clip.duration, max(0, time + delta))
         if time >= clip.duration { isPlaying = false }
@@ -168,25 +281,25 @@ final class LearningMockModel: ObservableObject {
     func tick(_ now: Date) {
         defer { lastTick = now }
         if transientControls, now >= hideAfter { transientControls = false }
-        guard player == nil, isPlaying, NSApp.isActive else { return }
+        guard player == nil, !clips.isEmpty, clip.mediaURL == nil, isPlaying, NSApp.isActive else { return }
         advance(by: min(0.2, max(0, now.timeIntervalSince(lastTick))))
     }
     func advance(by elapsed: Double) {
-        guard isPlaying else { return }
+        guard isPlaying, !clips.isEmpty, clip.mediaURL == nil else { return }
         jump(max(0, elapsed) * speed, reveal: false)
     }
 }
 
 // Product colors, intentionally matte, with warm dark equivalents.
 enum Palette {
-    static let ink = color(0x302F29, 0xE8E1CE)
-    static let muted = color(0x888274, 0xB6AE9C)
-    static let paper = color(0xFBFAF3, 0x272824)
-    static let yellow = color(0xF0D780, 0x8C7A40)
-    static let sage = color(0xC4CEAE, 0x59654B)
+    static let ink = color(0x302F29, 0xCCC9C1)
+    static let muted = color(0x888274, 0xA5A39B)
+    static let paper = color(0xFBFAF3, 0x20211F)
+    static let yellow = color(0xF0D780, 0x57492A)
+    static let sage = color(0xC4CEAE, 0x30342B)
     static let peach = color(0xECC5B5, 0x825F52)
-    static let blue = color(0xB9D1DB, 0x4F6874)
-    static let spoken = color(0xD6663D, 0xF4A17C)
+    static let blue = color(0xB9D1DB, 0x293238)
+    static let spoken = color(0xD6663D, 0xD8B66C)
     static let lilac = color(0xCFC4DF, 0x6D607E)
     static func color(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -196,7 +309,7 @@ enum Palette {
                            blue: CGFloat(hex & 255) / 255, alpha: 1)
         })
     }
-    static func handwriting(_ size: CGFloat) -> Font { .custom("HanziPenSC-W3", size: size) }
+    static func handwriting(_ size: CGFloat) -> Font { EditorialTypography.text(size) }
 }
 
 // Stable, slightly uneven contours. No frame-to-frame random jitter.
@@ -221,11 +334,15 @@ struct PencilOutline: Shape {
 }
 
 struct CrayonFill: View {
+    @Environment(\.colorScheme) private var colorScheme
     var color: Color
+    var textureOpacity: Double? = nil
     var body: some View {
         color.overlay {
             if let image = PaperResources.texture {
-                Image(nsImage: image).resizable().blendMode(.multiply).opacity(0.38)
+                Image(nsImage: image).resizable()
+                    .blendMode(colorScheme == .dark ? .softLight : .multiply)
+                    .opacity(textureOpacity ?? (colorScheme == .dark ? 0.06 : 0.38))
             }
         }
     }
@@ -233,6 +350,7 @@ struct CrayonFill: View {
 
 // The label is layered above its painted shape, rather than glass or gradients.
 struct PaintedButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
     var color: Color = Palette.paper
     var large = false
     func makeBody(configuration: Configuration) -> some View {
@@ -242,9 +360,9 @@ struct PaintedButtonStyle: ButtonStyle {
             .padding(.horizontal, large ? 22 : 13).padding(.vertical, large ? 13 : 10)
             .background {
                 ZStack {
-                    PencilOutline(radius: 12).fill(Palette.ink).offset(x: 2, y: 3)
+                    PencilOutline(radius: 12).fill(Color.black.opacity(colorScheme == .dark ? 0.25 : 1)).offset(x: 2, y: 3)
                     CrayonFill(color: color).clipShape(PencilOutline(radius: 12))
-                    PencilOutline(radius: 12).stroke(Palette.ink, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    PencilOutline(radius: 12).stroke(Palette.ink.opacity(colorScheme == .dark ? 0.18 : 1), style: StrokeStyle(lineWidth: colorScheme == .dark ? 1 : 2, lineCap: .round, lineJoin: .round))
                 }
             }
             .offset(x: configuration.isPressed ? 1 : 0, y: configuration.isPressed ? 2 : 0)
@@ -252,78 +370,129 @@ struct PaintedButtonStyle: ButtonStyle {
 }
 
 struct LearningMockView: View {
+    @EnvironmentObject private var menus: PaperMenus
     @ObservedObject var model: LearningMockModel
     var importVideo: ([NSItemProvider]) -> Bool = { _ in false }
     var acceptingVideo = true
+    var interactionEnabled = true
+    var returnHome: () -> Void = {}
     @State private var videoDropTargeted = false
+    @State private var libraryCornerHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private enum PlayerFocus: Hashable { case surface, timeline, back, play, forward, speed, step }
+    private enum PlayerFocus: Hashable { case surface, timeline, back, play, forward, speed, step, library }
     @FocusState private var playerFocus: PlayerFocus?
     @AppStorage("study.topFraction") private var savedTopFraction: Double = 0.735
     @State private var draggingTopFraction: Double?
-    @AppStorage("study.videoFraction") private var savedVideoFraction: Double = 0.55
+    @AppStorage("study.videoFraction") private var savedVideoFraction: Double = 0.65
+    @AppStorage("study.expandedVideoLayout") private var expandedVideoLayout = false
+    @AppStorage("study.balancedCinemaLayout") private var balancedCinemaLayout = false
     @State private var draggingVideoFraction: Double?
-    @State private var dialogueScrollEdges = ScrollEdges()
+    @State private var measuredNoteSize: CGSize = .zero
+    @State private var latestNoteSize: CGSize = .zero
     private let ticker = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+    private func recordNoteSize(_ size: CGSize) {
+        guard size.height > 0 else { return }
+        latestNoteSize = size
+        // Grow to reveal longer notes during playback; never bounce smaller
+        // between words. Pausing reconciles to the actual current content.
+        if !model.isPlaying || measuredNoteSize == .zero || abs(size.width - measuredNoteSize.width) > 1 || size.height > measuredNoteSize.height {
+            measuredNoteSize = size
+        }
+    }
     var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .topLeading) {
-                let metrics = StudySplitMetrics(contentHeight: geometry.size.height - 70)
-                let fraction = draggingTopFraction ?? savedTopFraction
-                let topHeight = metrics.topHeight(fraction: fraction)
-                VStack(alignment: .leading, spacing: 6) {
-                    Group {
-                        if geometry.size.width >= 800 {
-                            let columns = StudyColumnMetrics(contentWidth: geometry.size.width - 76)
-                            let videoWidth = columns.videoWidth(fraction: draggingVideoFraction ?? savedVideoFraction)
-                            HStack(alignment: .top, spacing: 9) {
-                                player(compact: false).frame(width: videoWidth, height: topHeight)
-                                StudySplitHandle(axis: .horizontal, topHeight: videoWidth,
-                                                 fraction: columns.fraction(for: videoWidth),
-                                                 resize: { draggingVideoFraction = columns.fraction(for: $0) },
-                                                 finish: {
-                                                     if let draggingVideoFraction { savedVideoFraction = draggingVideoFraction }
-                                                     draggingVideoFraction = nil
-                                                 })
-                                    .frame(width: 18).padding(.vertical, 18)
-                                lyrics.frame(width: columns.availableWidth - videoWidth, height: topHeight)
-                            }
-                        } else {
-                            ScrollView {
-                                VStack(spacing: 20) {
-                                    player(compact: true)
-                                    lyrics.frame(height: 320)
-                                }
-                                .padding(.bottom, 6)
-                            }.scrollIndicators(.hidden)
-                        }
-                    }.frame(height: topHeight)
-                    StudySplitHandle(topHeight: topHeight,
-                                     fraction: metrics.fraction(for: topHeight),
-                                     resize: { draggingTopFraction = metrics.fraction(for: $0) },
-                                     finish: {
-                                         if let draggingTopFraction { savedTopFraction = draggingTopFraction }
-                                         draggingTopFraction = nil
-                                     })
-                        .frame(height: 18).padding(.horizontal, 18)
-                    WordStudyDetail(model: model)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: metrics.availableHeight - topHeight)
-                }
-                .padding(.horizontal, geometry.size.width >= 800 ? 38 : 26)
-                .padding(.top, 46).padding(.bottom, 24)
+        GeometryReader { window in
+            HStack(spacing: 0) {
                 if model.libraryVisible {
-                    Palette.ink.opacity(0.10).ignoresSafeArea()
-                        .onTapGesture { setLibrary(false) }
-                    library.frame(width: min(285, geometry.size.width - 28))
-                        .padding(.top, 36).padding(.leading, 12).padding(.bottom, 12)
+                    library
+                        .frame(width: min(260, window.size.width * 0.34))
+                        .frame(maxHeight: .infinity)
+                        .overlay(alignment: .trailing) {
+                            Rectangle().fill(Palette.ink.opacity(0.09)).frame(width: 1)
+                                .padding(.top, 48).padding(.bottom, 16)
+                        }
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 }
+                GeometryReader { geometry in
+            ZStack(alignment: .topLeading) {
+                let metrics = StudySplitMetrics(contentHeight: geometry.size.height - 46)
+                let preferredTop = metrics.topHeight(fraction: draggingTopFraction ?? savedTopFraction)
+                let noteLayout = StudyNoteLayout(metrics: metrics, preferredTop: preferredTop, contentHeight: measuredNoteSize.height)
+                let topHeight = noteLayout.topHeight
+                Group {
+                    if geometry.size.width >= 800 {
+                        let columns = StudyColumnMetrics(contentWidth: geometry.size.width)
+                        let videoWidth = columns.videoWidth(fraction: draggingVideoFraction ?? savedVideoFraction)
+                        let noteHeight = noteLayout.noteHeight
+                        let opening = StudyOpeningLayout(videoWidth: videoWidth, topHeight: topHeight,
+                                                         aspectRatio: model.videoAspectRatio,
+                                                         paneHeight: geometry.size.height - 46, noteHeight: noteHeight)
+                        HStack(alignment: .center, spacing: 0) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                videoSurface
+                                    .frame(width: opening.videoSize.width, height: opening.videoSize.height)
+                                    .frame(width: videoWidth, alignment: .leading)
+                                StudySplitHandle(topHeight: topHeight,
+                                    fraction: metrics.fraction(for: topHeight),
+                                    resize: { draggingTopFraction = metrics.fraction(for: $0) },
+                                    finish: {
+                                        if let draggingTopFraction { savedTopFraction = draggingTopFraction }
+                                        draggingTopFraction = nil
+                                    }).frame(height: 18).padding(.horizontal, 12)
+                                WordStudyDetail(model: model, contentSizeChanged: recordNoteSize)
+                                    .frame(height: noteHeight)
+                            }.frame(width: videoWidth, height: geometry.size.height - 46, alignment: .center)
+                            StudySplitHandle(axis: .horizontal, topHeight: videoWidth,
+                                fraction: columns.fraction(for: videoWidth),
+                                resize: { draggingVideoFraction = columns.fraction(for: $0) },
+                                finish: {
+                                    if let draggingVideoFraction { savedVideoFraction = draggingVideoFraction }
+                                    draggingVideoFraction = nil
+                                }).frame(width: 18).padding(.vertical, 18)
+                            lyrics()
+                                .frame(width: columns.availableWidth - videoWidth, height: opening.dialogueHeight)
+                                .clipped()
+                                .frame(height: geometry.size.height - 46, alignment: .center)
+                        }
+                    } else {
+                        ScrollView {
+                            VStack(spacing: 18) {
+                                videoSurface.aspectRatio(model.videoAspectRatio, contentMode: .fit)
+                                WordStudyDetail(model: model, contentSizeChanged: recordNoteSize)
+                                    .frame(height: measuredNoteSize.height > 0 ? measuredNoteSize.height : 220)
+                                lyrics().frame(height: 360)
+                            }.background { QuietScrollChrome() }
+                        }.scrollIndicators(.hidden)
+                    }
+                }
+                .padding(.horizontal, geometry.size.width >= 800 ? 0 : 16)
+                .padding(.vertical, 23)
             }
+            .onAppear {
+                if !balancedCinemaLayout, geometry.size.width >= 800 {
+                    let metrics = StudySplitMetrics(contentHeight: geometry.size.height - 46)
+                    savedVideoFraction = 0.61
+                    savedTopFraction = metrics.fraction(for: metrics.availableHeight - 140)
+                    balancedCinemaLayout = true
+                }
+            }
+                }
+            }
+            .frame(width: window.size.width, height: window.size.height, alignment: .topLeading)
+            .overlay(alignment: .topLeading) { libraryCorner }
         }
         .foregroundStyle(Palette.ink)
+        .onAppear {
+            if !expandedVideoLayout {
+                savedVideoFraction = max(0.65, savedVideoFraction)
+                expandedVideoLayout = true
+            }
+        }
         .onReceive(ticker) { model.tick($0) }
+        .onChange(of: model.isPlaying) { _, playing in
+            if !playing, latestNoteSize.height > 0 { measuredNoteSize = latestNoteSize }
+        }
         .onChange(of: playerFocus) { _, value in model.controlFocused = value != nil }
+        .onChange(of: menus.isOpen) { _, open in model.menuTracking = open }
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
             if model.controlsVisible { model.menuTracking = true }
         }
@@ -334,27 +503,65 @@ struct LearningMockView: View {
     }
 
     private func setLibrary(_ visible: Bool) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { model.libraryVisible = visible }
+        if visible {
+            playerFocus = nil
+            model.refreshLibraryInBackground()
+        }
+        model.libraryVisible = visible
     }
 
-    private func player(compact: Bool) -> some View {
-        Group {
-            if compact {
-                videoSurface.aspectRatio(1.48, contentMode: .fit)
-            } else {
-                videoSurface
+    private var libraryCorner: some View {
+        ZStack {
+            Color.clear
+            HStack(spacing: 8) {
+            Button(action: returnHome) {
+                Image(systemName: "house")
+                    .font(.system(size: 15)).frame(width: 32, height: 30)
+                    .contentShape(Rectangle())
+            }.accessibilityLabel("回到首页").help("回到首页 · ⌘⇧H")
+            Button { setLibrary(!model.libraryVisible) } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 15, weight: .regular))
+                    .frame(width: 32, height: 30)
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
             }
+            .accessibilityLabel(model.libraryVisible ? "收起片段库" : "打开片段库")
+            .help(model.libraryVisible ? "收起片段库" : "片段库")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Palette.ink.opacity(0.8))
+            .opacity(libraryCornerHovered ? 1 : 0)
+            .allowsHitTesting(libraryCornerHovered)
+            .disabled(!libraryCornerHovered)
+            .accessibilityHidden(!libraryCornerHovered)
         }
+        .frame(width: 104, height: 42)
+        .contentShape(Rectangle())
+        .onHover { libraryCornerHovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: libraryCornerHovered)
+        .padding(.top, 6)
+        .padding(.leading, 6)
     }
 
     private var videoSurface: some View {
         GeometryReader { geometry in
         ZStack {
-            PencilOutline(radius: 22).fill(Palette.ink).offset(x: 5, y: 6)
             ZStack(alignment: .bottom) {
                 Group {
                     if let player = model.player {
                         LocalVideoView(player: player).accessibilityLabel("本地视频")
+                    } else if model.clip.mediaURL != nil {
+                        ZStack {
+                            Color.black
+                            if let image = model.clip.thumbnailURL.flatMap({ NSImage(contentsOf: $0) }) {
+                                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).opacity(0.45)
+                            }
+                            if let error = model.mediaError {
+                                Button(action: model.retryMedia) { Text(error).font(.system(size: 12)).foregroundStyle(Palette.ink) }.buttonStyle(.plain)
+                            } else if model.mediaLoading {
+                                Text("正在连接…").font(.system(size: 12)).foregroundStyle(Palette.muted)
+                            }
+                        }
                     } else {
                         Image(nsImage: PaperResources.scene).resizable().aspectRatio(contentMode: .fill)
                             .accessibilityLabel("蜡笔雨天窗景，示例视频占位画面")
@@ -362,33 +569,54 @@ struct LearningMockView: View {
                 }.frame(width: geometry.size.width, height: geometry.size.height).clipped()
                 Color.clear.contentShape(Rectangle())
                     .focusable().focused($playerFocus, equals: .surface)
+                    .focusEffectDisabled()
                     .accessibilityLabel("视频播放区")
                     .onTapGesture { model.toggle() }
+                if let preview = model.dialoguePreviewTime {
+                    VStack(spacing: 6) {
+                        GeometryReader { track in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(.white.opacity(0.18))
+                                Capsule().fill(Palette.spoken.opacity(0.7))
+                                    .frame(width: track.size.width * min(1, max(0, preview / max(1, model.clip.duration))))
+                            }
+                        }.frame(height: 2)
+                        HStack {
+                            Text("\(timestamp(preview)) / \(timestamp(model.clip.duration))")
+                            Spacer()
+                        }.font(.system(size: 11)).monospacedDigit().foregroundStyle(Palette.spoken)
+                    }
+                    .padding(.horizontal, 16).padding(.bottom, 12).padding(.top, 24)
+                    .background(LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom))
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("选句预览 \(timestamp(preview))，尚未跳转")
+                }
+                if model.player != nil, let error = model.mediaError {
+                    Button(action: model.retryMedia) { Text(error).font(.system(size: 12)).foregroundStyle(Palette.ink).padding(12).background(.black.opacity(0.6)) }.buttonStyle(.plain).frame(maxHeight: .infinity)
+                }
                 playerControls
                     .padding(.horizontal, 16).padding(.bottom, 12).padding(.top, 32)
                     .background {
                         LinearGradient(colors: [.clear, Color.black.opacity(0.68)], startPoint: .top, endPoint: .bottom)
                     }
-                    .opacity(model.controlsVisible ? 1 : 0)
-                    .allowsHitTesting(model.controlsVisible)
-                    .disabled(!model.controlsVisible)
-                    .accessibilityHidden(!model.controlsVisible)
+                    .opacity(model.controlsVisible && model.dialoguePreviewTime == nil ? 1 : 0)
+                    .allowsHitTesting(model.controlsVisible && model.dialoguePreviewTime == nil)
+                    .disabled(!model.controlsVisible || model.dialoguePreviewTime != nil)
+                    .accessibilityHidden(!model.controlsVisible || model.dialoguePreviewTime != nil)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: model.controlsVisible)
             }
-            .clipShape(PencilOutline(radius: 22))
-            PencilOutline(radius: 22).stroke(Palette.ink, style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
-                .allowsHitTesting(false)
+            .background(Color.black)
+            .clipped()
         }
         .frame(width: geometry.size.width, height: geometry.size.height)
         }
-        .overlay(alignment: .topLeading) {
-            Button { setLibrary(true) } label: { Image(systemName: "sidebar.left") }
-                .buttonStyle(PaintedButtonStyle(color: Palette.sage))
-                .accessibilityLabel("打开片段库").help("片段库")
-                .padding(14)
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            switch phase {
+            case .active: model.hoverVideo(true)
+            case .ended: model.hoverVideo(false)
+            }
         }
-        .contentShape(PencilOutline(radius: 22))
-        .background { VideoHoverRegion { model.hoverVideo($0) } }
         .overlay {
             if videoDropTargeted {
                 CrayonFill(color: Palette.sage.opacity(0.85)).clipShape(PencilOutline(radius: 22))
@@ -453,7 +681,7 @@ struct LearningMockView: View {
     private var playbackMenus: some View {
         Group {
             PaperChoice(title: "播放速度", value: String(model.speed),
-                        options: [0.5, 0.75, 1.0, 1.25].map { PaperOption(value: String($0), label: "\($0.formatted())×") }, compact: true) {
+                        options: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map { PaperOption(value: String($0), label: "\($0.formatted())×") }, compact: true) {
                 if let speed = Double($0) { model.speed = speed; model.revealControls() }
             }.focused($playerFocus, equals: .speed)
             PaperChoice(title: "跳转步长", value: String(model.step),
@@ -463,104 +691,13 @@ struct LearningMockView: View {
         }.fixedSize()
     }
 
-    private var lyrics: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        ForEach(model.clip.lines) { line in
-                            dialogue(line).id(line.id)
-                        }
-                    }.padding(.horizontal, 8).padding(.vertical, 10)
-                        .background { QuietScrollChrome { dialogueScrollEdges = $0 } }
-                }
-                .scrollIndicators(.hidden)
-                .mask { QuietScrollEdgeMask(edges: dialogueScrollEdges) }
-                .onAppear { DispatchQueue.main.async { proxy.scrollTo(model.activeID, anchor: model.activeID == 0 ? .top : .center) } }
-                .onChange(of: model.clipIndex) { _, _ in DispatchQueue.main.async { proxy.scrollTo(model.activeID, anchor: model.activeID == 0 ? .top : .center) } }
-                .onChange(of: model.activeID) { _, value in
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) { proxy.scrollTo(value, anchor: value == 0 ? .top : .center) }
-                }
-            }
-        }
-    }
-
-    private func dialogue(_ line: DialogueLine) -> some View {
-        let active = line.id == model.activeID
-        let unknown = line.speaker == "未标注"
-        let trailing = model.clip.isTrailing(line)
-        let color = active ? Palette.yellow.opacity(0.6) : (trailing ? Palette.blue.opacity(0.33) : Palette.sage.opacity(0.33))
-        return HStack(alignment: .top, spacing: 0) {
-            if trailing { Spacer(minLength: 64) }
-            VStack(alignment: trailing ? .trailing : .leading, spacing: 7) {
-                HStack(spacing: 9) {
-                    Text(unknown ? "待确认" : (line.speaker == "A" || line.speaker == "B" ? "说话人 " + line.speaker : line.speaker))
-                    if line.speakerNeedsReview { Text("待核对").font(.system(size: 10)).foregroundStyle(Palette.muted.opacity(0.75)) }
-                    Text(timestamp(line.start)).monospacedDigit().foregroundStyle(Palette.muted)
-                }.font(.system(size: 11)).foregroundStyle(Palette.muted).padding(.horizontal, 14)
-                    .help(line.speakerEvidence.map { (unknown ? "未确定说话人：" : (line.speakerNeedsReview ? "自动角色建议：" : "人工确认：")) + $0 } ?? "")
-                Button {
-                    model.time = line.start; model.revealControls()
-                } label: {
-                    KaraokeLine(words: line.words, time: model.time, active: active)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20).padding(.top, 13).padding(.bottom, 20)
-                        .background {
-                            DialogueBubble(trailing: trailing).fill(Palette.ink.opacity(active ? 0.17 : 0.07)).offset(x: 1.5, y: 2)
-                            CrayonFill(color: color).clipShape(DialogueBubble(trailing: trailing))
-                            DialogueBubble(trailing: trailing).stroke(Palette.ink.opacity(active ? 0.6 : 0.25),
-                                style: StrokeStyle(lineWidth: active ? 1.6 : 1.1, lineCap: .round, lineJoin: .round))
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(line.speaker)\(line.speakerNeedsReview ? "，自动识别待核对" : "")，\(timestamp(line.start))，\(line.text)")
-                .accessibilityAddTraits(active ? [.isSelected] : [])
-            }
-            if !trailing { Spacer(minLength: 64) }
-        }
+    private func lyrics(initialTopInset: CGFloat = 0) -> some View {
+        DialogueWheelView(model: model, enabled: interactionEnabled, initialTopInset: initialTopInset)
+            .id(model.clip.id)
     }
 
     private var library: some View {
-        VStack(alignment: .leading, spacing: 25) {
-            HStack {
-                Text("我的片段").font(Palette.handwriting(26))
-                Spacer()
-                Button { setLibrary(false) } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel("收起片段库")
-            }
-            ScrollView {
-            VStack(spacing: 18) {
-            ForEach(Array(model.clips.enumerated()), id: \.element.id) { index, clip in
-                Button {
-                    model.select(index); setLibrary(false)
-                } label: {
-                    VStack(alignment: .leading, spacing: 9) {
-                        RoundedRectangle(cornerRadius: 5).fill(clip.tint).frame(height: 8)
-                        Text(clip.name).font(Palette.handwriting(22))
-                        Text("\(clip.mediaURL == nil ? "示例" : clip.subtitle) · \(timestamp(clip.duration))")
-                            .font(.system(size: 11)).foregroundStyle(Palette.muted)
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                        .background { CrayonFill(color: index == model.clipIndex ? Palette.yellow.opacity(0.35) : Palette.paper).clipShape(PencilOutline(radius: 12)) }
-                        .overlay { PencilOutline(radius: 12).stroke(Palette.ink.opacity(index == model.clipIndex ? 1 : 0.25), lineWidth: 1.5) }
-                }.buttonStyle(.plain)
-            }
-            }
-            }.scrollIndicators(.hidden)
-            if let credit = model.clip.attribution {
-                Text(credit.credit + " · " + credit.license).font(.system(size: 10)).foregroundStyle(Palette.muted)
-                if let url = URL(string: credit.source) { Link("来源与授权", destination: url).font(.system(size: 11)) }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(22)
-        .background {
-            ZStack {
-                PencilOutline(radius: 16).fill(Palette.ink).offset(x: 4, y: 4)
-                CrayonFill(color: Palette.paper).clipShape(PencilOutline(radius: 16))
-                PencilOutline(radius: 16).stroke(Palette.ink, lineWidth: 2)
-            }
-        }
+        ClipLibrarySidebar(model: model)
     }
 
     private func timestamp(_ value: Double) -> String {
@@ -640,28 +777,4 @@ enum PaperResources {
         image.unlockFocus()
         return image
     }()
-}
-
-// Track the entire video rectangle, independently of transient overlay children.
-private struct VideoHoverRegion: NSViewRepresentable {
-    let changed: (Bool) -> Void
-    func makeNSView(context: Context) -> VideoHoverView { VideoHoverView(changed: changed) }
-    func updateNSView(_ view: VideoHoverView, context: Context) { view.changed = changed }
-}
-
-private final class VideoHoverView: NSView {
-    var changed: (Bool) -> Void
-    init(changed: @escaping (Bool) -> Void) {
-        self.changed = changed
-        super.init(frame: .zero)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
-        setAccessibilityElement(false)
-    }
-    required init?(coder: NSCoder) { nil }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func mouseEntered(with event: NSEvent) { changed(true) }
-    override func mouseExited(with event: NSEvent) {
-        guard let window else { changed(false); return }
-        changed(bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)))
-    }
 }

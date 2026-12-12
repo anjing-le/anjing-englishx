@@ -12,6 +12,27 @@ final class KaraokeTimingTests: XCTestCase {
         XCTAssertEqual(word.progress(at: 8), 1)
     }
 
+    func testGoldTracksOnlyCurrentWordAcrossPausesAndSeeking() {
+        let words = [TimedWord(id: 0, text: "Stay", start: 1, end: 2),
+                     TimedWord(id: 1, text: "curious.", start: 3, end: 5)]
+        var line = KaraokeLine(words: words, time: 1.5, active: true)
+        XCTAssertEqual(line.currentWordID, 0)
+        XCTAssertEqual(line.goldProgress(for: words[0]), 0.5)
+        XCTAssertEqual(line.goldProgress(for: words[1]), 0)
+        line = KaraokeLine(words: words, time: 2.5, active: true)
+        XCTAssertEqual(line.currentWordID, 0) // keep the current-word detail through a speech gap
+        XCTAssertEqual(line.goldProgress(for: words[0]), 1)
+        line = KaraokeLine(words: words, time: 4, active: true)
+        XCTAssertEqual(line.currentWordID, 1)
+        XCTAssertEqual(line.goldProgress(for: words[0]), 0) // already-read words lose gold
+        XCTAssertEqual(line.goldProgress(for: words[1]), 0.5)
+        line = KaraokeLine(words: words, time: 1.5, active: true)
+        XCTAssertEqual(line.currentWordID, 0) // rewind has no retained color state
+        line = KaraokeLine(words: words, time: 4, active: false, completed: true)
+        XCTAssertNil(line.currentWordID)
+        XCTAssertTrue(words.allSatisfy { line.goldProgress(for: $0) == 0 })
+    }
+
     func testAllMockWordsPreserveTextAndFitTheirLine() async {
         await MainActor.run {
             XCTAssertEqual(MockWordNotes.clips.count, StudyClip.examples.count)
@@ -70,6 +91,57 @@ final class KaraokeTimingTests: XCTestCase {
             XCTAssertEqual(model.time, 0)
             XCTAssertFalse(model.isPlaying)
             XCTAssertEqual(model.clip.lines[0].words[0].progress(at: model.time), 0)
+        }
+    }
+
+    func testNewLibraryItemsPreserveCurrentPlaybackWhenOpeningLibrary() async {
+        await MainActor.run {
+            let model = LearningMockModel(loadLibrary: false)
+            var active = StudyClip(id: 100, name: "Imported", subtitle: "待核对", duration: 32,
+                                   tint: Palette.blue, lines: StudyClip.examples[0].lines)
+            active.packageID = "active-package"
+            model.updateLibrary(with: [active], selectPackage: active.packageID)
+            model.time = 12.3; model.speed = 1.25; model.isPlaying = true
+            var incoming = StudyClip(id: 101, name: "Incoming", subtitle: "待核对", duration: 32,
+                                     tint: Palette.blue, lines: StudyClip.examples[0].lines)
+            incoming.packageID = "incoming-package"
+            model.updateLibrary(with: [incoming, active], preservingPlayback: true)
+            XCTAssertEqual(model.clip.packageID, "active-package")
+            XCTAssertEqual(model.time, 12.3)
+            XCTAssertEqual(model.speed, 1.25)
+            XCTAssertTrue(model.isPlaying)
+            XCTAssertEqual(model.clips.count, 2)
+            model.isPlaying = false
+        }
+    }
+
+    @MainActor
+    func testEmptyLibraryHasNoDemoFallbackAndPlaybackDoesNothing() {
+        let model = LearningMockModel(loadLibrary: false)
+        model.updateLibrary(with: [])
+        XCTAssertTrue(model.clips.isEmpty)
+        model.toggle(); model.jump(1)
+        XCTAssertFalse(model.isPlaying)
+        XCTAssertEqual(model.time, 0)
+        XCTAssertEqual(model.activeID, 0)
+    }
+
+    func testOrdinaryPlaybackOutsideVideoKeepsChromeHidden() async {
+        await MainActor.run {
+            let model = LearningMockModel(loadLibrary: false)
+            model.toggle()
+            XCTAssertFalse(model.controlsVisible)
+            model.hoverVideo(true)
+            XCTAssertTrue(model.controlsVisible)
+            model.hoverVideo(false)
+            XCTAssertFalse(model.controlsVisible)
+            model.controlFocused = true; model.keyboardNavigating = true
+            XCTAssertTrue(model.controlsVisible)
+            model.keyboardNavigating = false
+            XCTAssertFalse(model.controlsVisible)
+            model.scrubbing = true
+            XCTAssertTrue(model.controlsVisible)
+            model.isPlaying = false
         }
     }
 

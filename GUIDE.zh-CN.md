@@ -1,80 +1,67 @@
-[English](GUIDE.md) | **简体中文**
+[English](GUIDE.md) · [返回首页](README.zh-CN.md)
 
-<p align="center"><img src="assets/englishx-hero.zh-CN.png" width="100%" alt="EnglishX：用喜欢的片段，学懂英语。视频、对白和语境词义的手绘示意图。" /></p>
-
-# EnglishX
-
-通过喜欢的影视对白、比赛解说和演讲学英语的原生 macOS 客户端。左边看视频，右边跟随对白，下方只讲解当前学到的词。采用安静的纸张与蜡笔视觉风格。
-
-源码仓库：[anjing-le/anjing-englishx](https://github.com/anjing-le/anjing-englishx)。按 [MIT](LICENSE) 开源，素材与外部依赖说明见 [NOTICE.md](NOTICE.md)。
-
-## 当前功能
-
-- 本地视频播放、倍速、逐句定位与逐词填色；可隐藏片段库。
-- 视频与对白左右并排，单词讲解在下方；两条分隔线均可拖动并记住比例。
-- 拖入视频后检查素材，显式开始加工：本地语音识别、逐词时间估计、模型角色建议与语境讲解，最后保存到本地片段库。
-- 对白采用左右气泡，当前词显示语境释义；词性、原形与搭配可按需展开。
-- 校对原话、分句/合并、确认角色、调整逐词时间；保存为新版本并重新生成讲解，保留原件与旧结果。
-- 设置中的「解析原理」可悬停查看实际处理步骤、当前规则版本及完整提示词。
-- 附带两段原创 Mock 对白供体验；真实视频、影视台词数据和学习库不随仓库分发。
-
-一个桥段按完整素材保留，不要求压缩到 30 秒。长素材仍可能受到本机性能和模型单次任务超时的限制；当前没有自动完成任意长度视频的保证。
+# 从空片库开始
 
 ## 本地运行
 
-需要 macOS 14+、Xcode Command Line Tools 和支持 Swift tools 5.10 的 Swift 工具链。
+在 macOS 14 或更新版本安装 Xcode 命令行工具（Swift 5.10+）、Git 和 Python 3.9+。如果使用 Homebrew，可以用下面的命令准备音视频工具。
 
 ```sh
+brew install ffmpeg whisper-cpp
 git clone https://github.com/anjing-le/anjing-englishx.git
 cd anjing-englishx
+```
+
+需要能找到 `ffmpeg`、`ffprobe`、支持英文 DTW 词时的 `whisper-cli`。客户端使用 `/usr/bin/python3`。首次实际加工会下载约 488 MB 的 Whisper small.en 权重，核对 SHA256 后使用。请给原视频副本、转码视频、音轨和处理记录预留空间。
+
+## 选择分析模型
+
+- **Codex**　安装并登录自己的 Codex CLI。缺省模型为 `gpt-6.1-sol`，只有自己账号能使用时才可用。若目录不含该模型，按[接入说明](docs/agent-protocol.md)在个人 `agent.json` 中选择可访问且支持结构化输出的模型。不会静默切换到其他服务。
+- **其他 Agent**　支持[自定义命令](docs/agent-protocol.md)或[兼容 Chat Completions 的服务](examples/README.md)。命令适配器是本机程序，具有当前用户权限，请先检查代码。密钥交给本机凭据管理工具，不要粘进仓库。
+- 解析服务会收到对白、标题等上下文。影视角色分析还会发送抽样图片和文件名。模型可能消耗自己的额度。仅查看已有片段不会发起生成。
+
+```sh
+python3 scripts/englishx.py doctor --kind speech
 bash scripts/preview.sh
 ```
 
-脚本构建并生成本地 ad-hoc 签名预览包 `dist/preview/EnglishX.app`，随后打开客户端。无需 Apple 开发者证书；这不是公证安装包，也没有 OTA 或正式发行版本。
+第一条检查工具和 Agent 声明的能力，不生成内容。第二条构建本地签名的 `dist/preview/EnglishX.app` 并打开。播放本地片段无需 GitHub。新安装首页点击一句话即可进入设置。
 
-真实视频加工还需要可执行的 `python3`、`ffmpeg`、`ffprobe`、`whisper-cli`（whisper.cpp）以及已登录的 Codex CLI。首次加工下载约 148 MB 的 `base.en` 语音权重并校验固定 SHA256。仅体验内置 Mock 不需要启动模型加工。
+## 导入和学习
 
-当前讲解和画面分析指定 `gpt-6.1-sol`，默认推理强度 `low`；你的 Codex 模型目录必须能提供该模型。模型可用性和额度取决于自己的账号与环境，本仓库不提供账号或 API 凭据，也不保证所有环境都能使用这个模型。
+**用 Agent 找片**　把[收集步骤](.agents/skills/englishx/SKILL.md)交给自己的 Agent，说明作品、场景或记得的一句台词。具体能否获得视频取决于来源的使用许可和下载能力。导入时保留来源，不要将含临时签名或身份信息的链接写进署名。
 
-公开源码不包含个人图标和第三方鼠标图片，缺失时回退到系统图标/原生鼠标；本机可选放入自有授权的 `Resources/AppIcon.icns`。不要把本机包含私人素材的预览包作为公开发行包上传。
+**在客户端操作**　按 ⌘,，拖入有权处理的影片，选「影视对白」「演讲」或「比赛解说」。点击「解析到本地」，等待出现「查看片段」。影视需要支持图片的模型。悬停「解析原理」可查看实际使用的提示词。需要纠错时进入「校对片段」，保存会重新调用模型并保留旧版。
 
-## 使用
+**从命令行导入**　以下例子请替换成本机路径。完整桥段只生成一条学习记录。
+
+```sh
+python3 scripts/englishx.py import "$HOME/Movies/talk.mp4" --kind speech --title "My talk"
+```
+
+可选 `--work` 提供作品提示，`--effort` 指定模型支持的推理强度，`--attribution` 指向[来源 JSON](.agents/skills/englishx/SKILL.md)。未指定时自动读取同名的 `talk.attribution.json`。命令行默认只存本地，末行应返回 `ok=true` 和 `stage=verified`，进程退出码为 0。用返回的 `package` 路径可再次运行 `python3 scripts/englishx.py verify "/path/to/clip.json"`。切回应用后在片库中选择片段。
 
 | 操作 | 快捷键 |
 | --- | --- |
-| 播放／暂停 | 空格 |
-| 按设定步长后退／前进 | ← / → |
+| 播放、暂停 | 空格 |
+| 按选定步长跳转 | ← / → |
+| 打开片库 | ⌘⇧L |
+| 首页 | ⌘⇧H |
 | 设置 | ⌘, |
-| 关闭窗口，应用继续运行 | ⌘W |
-| 最小化 | ⌘M |
-| 全屏 | ⌃⌘F |
-| 退出应用 | ⌘Q |
-
-进入设置、选择或拖入本地视频，必要时填作品名，然后点击「开始加工」。在设置中查看结果或进入校对。打开设置、查看解析原理、日常播放已有片段都不会自动发起模型生成。
+| 关闭窗口、退出程序 | ⌘W、⌘Q |
 
 ## 数据与准确性
 
-- 原始音频、完整视频和学习库保存在本机。语音识别与 DTW 对齐在本地执行；角色分析把抽取的画面、转写文字与可选作品提示发给 Codex，逐词讲解只发送文字。
-- 通过独立的本机 Codex app-server 复用 CLI 登录；不读取或复制认证文件，不修改全局 Codex 配置。
-- 真实资料默认位于 `~/Library/Application Support/EnglishX/Library`，权重位于相邻的 `Models` 目录。它们均不在仓库里。
-- 自动结果保留「待核对」。词边界是 attention-DTW 估计，不保证音素级准确；人名、快速解说、重叠语音和背景音乐尤其需要核对。
-- 角色建议目前只面向虚构影视角色，不识别现实演员。音频说话人分离、声纹匹配尚未实现；比赛解说不会套用虚构角色身份。
-- 当前处理仍会一次生成片段的逐词讲解，并非点词后才生成详细讲解。
+数据目录为 `~/Library/Application Support/EnglishX`。开发测试可在命令和应用进程中设置相同的绝对路径 `ENGLISHX_HOME`。从 Finder 启动不会自动继承当前终端变量。
 
-请只导入你有权使用的素材。源码开源不意味着影视、比赛、演讲等外部视频也随之获得复用授权。
+| 目录 | 保存内容 |
+| --- | --- |
+| `Library/<id>/` | 原件副本、播放视频、音轨、缩略图、`clip.json`、抽帧和中间结果 |
+| `Library/.staging/` | 未完成的加工，失败时保留 |
+| `Models/` | 本机听写模型 |
+| `Jobs/` | 设置页任务进度和验收记录 |
+| `Archive/` | 可选私有备份的配置与索引 |
 
-## 验证与文档
+默认不上传媒体。需要跨设备恢复时，按[私有备份](docs/private-backup.md)设置自己的私有仓库。备份会包含素材和分析记录，清理需另外确认。公开代码时只提交源文件，勿打包个人应用目录、资料或含个人图标的预览包。
 
-```sh
-swift test --disable-keychain
-python3 scripts/test_ingest.py
-```
-
-- [加工流程与边界](docs/ingestion-plan.md)
-- [教学数据与提示词](docs/teaching-contract.md)
-- [角色分析](docs/character-analysis.md)
-- [校对与版本保存](docs/review-workflow.md)
-- [首个真实样本验证](docs/real-sample-validation.md)
-- [经典对白样本验证](docs/classic-dialogue-validation.md)
-
-验证文档记录特定样本与当时版本的结果，不代表所有素材均达到同样质量。
+通过校验只说明资料结构、词 ID、时间范围及音视频轨道符合要求。请试听开头和结尾，检查长停顿、人名、重叠说话和专业术语。音标是标准参考读音，不表示检测了实际口音。影视角色是模型建议，不做声纹识别。详见[加工过程](docs/ingestion-plan.md)和[校对](docs/review-workflow.md)。

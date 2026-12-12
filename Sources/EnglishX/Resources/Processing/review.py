@@ -59,9 +59,16 @@ def main(args):
         raise RuntimeError('原片段资料无效。')
     if (source.parent/'media.mp4').resolve().parent!=source.parent:raise RuntimeError('视频路径不正确。')
     segments=corrected_segments(parent,request)
+    kind=parent.get('contentKind','fiction')
+    agent=ingest.agent_provider.load(args.library,getattr(args,'codex',None))
+    ingest.prepare_agent(agent,kind)
+    if not (source.parent/'media.mp4').exists():
+        ingest.emit('restore',message='取回校对所需的原始素材…')
+        import restore_media
+        restore_media.restore(source)
     job=uuid.uuid4().hex;folder=root/'.staging'/job;folder.mkdir(parents=True)
     for p in source.parent.iterdir():
-        if p.name in ['media.mp4','audio.wav','attribution.json'] or (p.stem=='original' and p.is_file()):
+        if p.name in ['media.mp4','audio.wav','attribution.json','thumbnail.jpg'] or (p.stem=='original' and p.is_file()):
             if p.is_symlink():raise RuntimeError('不能校对外部链接文件。')
             shutil.copy2(p,folder/p.name)
     for name in ['asr.json','aligned.json','character-analysis.json']:
@@ -70,8 +77,9 @@ def main(args):
     shutil.copy2(source,folder/'source-clip.json')
     (folder/'review-corrections.json').write_text(json.dumps(request,ensure_ascii=False,indent=2))
     (folder/'aligned.json').write_text(json.dumps(segments,ensure_ascii=False,indent=2))
+    ingest.thumbnail(folder,segments)
     work_hint=parent.get('workHint','')
-    roles=ingest.identify_characters(args.codex or ingest.tool('codex'),segments,args.effort,folder,work_hint,parent.get('sourceFilename',''))
+    roles=ingest.analyze_roles(agent,kind,segments,args.effort,folder,work_hint,parent.get('sourceFilename',''))
     apply_manual_speakers(roles,request,work_hint)
     character_map={c['id']:c for c in roles['characters']}
     for a in roles['assignments']:
@@ -80,17 +88,18 @@ def main(args):
             segment['speakerID']=a['characterID'];segment['speaker']=character_map[a['characterID']]['name']
     (folder/'character-analysis.json').write_text(json.dumps(roles,ensure_ascii=False,indent=2))
     ingest.emit('explain',message='根据校对后的原话重新生成讲解…')
-    notes=ingest.explain(args.codex or ingest.tool('codex'),segments,args.effort,folder)
+    notes=ingest.explain(agent,segments,args.effort,folder)
     for segment in segments:
         for word in segment['words']:word['analysis']=notes[word['id']]
     package=dict(parent,id=job,segments=segments,characterAnalysis=roles,characterFrames=ingest.frames_manifest(folder),
         reviewStatus='needs-review',parentPackageID=parent['id'],sourceManifestSHA256=ingest.digest(source),
         revisionSource='manual-editor-v1',revisedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        reviewEditsSHA256=ingest.digest(pathlib.Path(args.corrections)),model='gpt-6.1-sol',effort=args.effort,
+        reviewEditsSHA256=ingest.digest(pathlib.Path(args.corrections)),effort=args.effort,**agent.provenance(),
         alignmentMethod='User-provided word times; manual-editor-needs-review; no inferred re-alignment',
         promptVersion=ingest.PROMPT_VERSION,promptSHA256=ingest.PROMPT_SHA,
         characterPromptVersion=ingest.ROLE_PROMPT_VERSION,characterPromptSHA256=ingest.ROLE_PROMPT_SHA,
-        characterStatus='automatic-with-explicit-user-overrides')
+        characterStatus='automatic-with-explicit-user-overrides' if kind=='fiction' else 'not-applicable-nonfiction')
+    package=ingest.finish_learning(package,folder,agent,args.effort)
     for p in [ingest.PROMPT_PATH,ingest.ROLE_PROMPT_PATH]:shutil.copy2(p,folder/p.name)
     (folder/'clip.json').write_text(json.dumps(package,ensure_ascii=False,indent=2))
     ingest.emit('save',message='保存校对新版本，保留原片段…')

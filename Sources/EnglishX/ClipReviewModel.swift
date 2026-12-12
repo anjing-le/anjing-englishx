@@ -34,6 +34,8 @@ final class ClipReviewModel: ObservableObject {
     private var observer: Any?
     private var stopAt: Double?
     private var previewID = UUID()
+    private var stream: RemoteVideoStream?
+    private var mediaTask: Task<Void, Never>?
 
     init(packageURL: URL) throws {
         let data = try Data(contentsOf: packageURL)
@@ -57,6 +59,16 @@ final class ClipReviewModel: ObservableObject {
             }
         }
         showSelectedFrame()
+        if !FileManager.default.fileExists(atPath: packageURL.deletingLastPathComponent().appendingPathComponent(package.media).path),
+           let asset = RemoteMedia.asset(for: package.id) {
+            mediaTask = Task { [weak self] in
+                do {
+                    let stream = try await RemoteVideoStream.start(asset)
+                    guard !Task.isCancelled, let self else { stream.stop(); return }
+                    self.stream = stream; self.player.replaceCurrentItem(with: AVPlayerItem(url: stream.url)); self.showSelectedFrame()
+                } catch { if !Task.isCancelled { self?.status = error.localizedDescription; self?.failed = true } }
+            }
+        }
     }
     var changed: Bool { lines != initialLines }
     func resetDraft() {
@@ -147,7 +159,7 @@ final class ClipReviewModel: ObservableObject {
     }
     func stopPreview() { previewID = UUID(); player.pause(); playing = false; stopAt = nil }
     func close() {
-        stopPreview(); cancel()
+        stopPreview(); cancel(); mediaTask?.cancel(); stream?.stop(); stream = nil
         if let observer { player.removeTimeObserver(observer); self.observer = nil }
     }
     func cancel() { if process?.isRunning == true { process?.terminate() } }
@@ -164,15 +176,14 @@ final class ClipReviewModel: ObservableObject {
         guard !saving, changed, validation == nil else { return }
         stopPreview()
         do {
-            guard let codex = CodexConnectionProbe.executable(),
-                  let worker = PaperResources.resources.url(forResource: "review", withExtension: "py") else { throw CodexProbeError.invalid }
+            guard let worker = PaperResources.resources.url(forResource: "review", withExtension: "py") else { throw CodexProbeError.invalid }
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("EnglishXReview/" + UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let edits = folder.appendingPathComponent("corrections.json")
             try requestData().write(to: edits, options: .atomic)
             let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            process.arguments = ["-u",worker.path,"--package",packageURL.path,"--corrections",edits.path,
-                                 "--library",ClipLibrary.directory.path,"--codex",codex,"--effort",effort]
+            process.arguments = ["-B","-u",worker.path,"--package",packageURL.path,"--corrections",edits.path,
+                                 "--library",ClipLibrary.directory.path,"--effort",effort]
             process.currentDirectoryURL = folder; self.process = process
             saving = true; failed = false; status = "正在按校对内容更新分析…"
             Task {
@@ -195,6 +206,6 @@ final class ClipReviewModel: ObservableObject {
                     if !failed { failed = true; status = "加工已停止或失败，原片段保持不变。" }
                 }
             }
-        } catch { failed = true; status = "无法开始校对加工，请检查输入和本机 Codex。" }
+        } catch { failed = true; status = "无法开始校对加工，请检查输入和Agent 配置。" }
     }
 }

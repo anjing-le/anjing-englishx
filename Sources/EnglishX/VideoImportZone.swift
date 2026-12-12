@@ -37,7 +37,7 @@ struct VideoImportZone: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(model.processing || model.inspectingVideo)
+        .disabled(model.processing || model.inspectingVideo || model.pipeline.needsDecision)
         .onDrop(of: [UTType.fileURL], isTargeted: $targeted) { model.acceptDrop($0) }
         .accessibilityLabel(model.video == nil ? "拖入或选择视频" : "更换视频")
         .accessibilityHint("一次添加一个本地视频，检查后再开始加工")

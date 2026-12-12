@@ -17,4 +17,25 @@ final class ClipPackageTests: XCTestCase {
         XCTAssertFalse(try fixture(end: 1.1).validated())
     }
     func testMediaPathCannotEscapePackage() throws { XCTAssertFalse(try fixture(media:"../other.mp4").validated()) }
+    @MainActor
+    func testLegacySoundFilteringKeepsWordNotesAndDisplayIDsTogether() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("fixture")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appendingPathComponent("media.mp4"))
+        let segments = ["[MUSIC]", "Hello.", "(audience laughing)", "Again."].enumerated().map { index, text -> [String: Any] in
+            let id = "s\(index)-w0"
+            return ["id": index, "speaker": "未标注", "text": text, "start": Double(index), "end": Double(index + 1),
+                    "words": [["id": id, "text": text, "start": Double(index), "end": Double(index + 1),
+                               "analysis": ["id": id, "lemma": text, "partOfSpeech": "fixture", "meaningZh": "meaning-\(index)", "explanationZh": "context-\(index)", "phrase": ""]]]]
+        }
+        let data: [String: Any] = ["schemaVersion": 1, "id": "fixture", "name": "fixture", "media": "media.mp4", "reviewStatus": "needs-review", "duration": 4.0, "segments": segments]
+        try JSONSerialization.data(withJSONObject: data).write(to: folder.appendingPathComponent("clip.json"))
+        let clip = try XCTUnwrap(ClipLibrary.load(from: root).first)
+        XCTAssertEqual(clip.lines.map(\.id), [0, 1])
+        XCTAssertEqual(clip.lines.map(\.text), ["Hello.", "Again."])
+        XCTAssertEqual(clip.notes?.map { $0.first?.meaning }, ["meaning-1", "meaning-3"])
+        XCTAssertEqual(clip.lines.map(\.start), [1, 3])
+    }
 }

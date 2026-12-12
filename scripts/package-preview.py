@@ -16,7 +16,7 @@ for name in ("MacOS", "Resources"):
     (contents / name).mkdir(parents=True, exist_ok=True)
 shutil.copy2(binary_dir / "EnglishX", contents / "MacOS/EnglishX")
 for bundle in binary_dir.glob("EnglishX_*.bundle"):
-    shutil.copytree(bundle, contents / "Resources" / bundle.name)
+    shutil.copytree(bundle, contents / "Resources" / bundle.name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 # Personal cursor artwork stays in ignored local preview files, with its notice.
 trial = root / ".local/cursor-preview"
 if (trial / "cursors.json").is_file():
@@ -38,6 +38,11 @@ info = {
 }
 if icon_name is not None:
     info["CFBundleIconFile"] = icon_name
+transparent = root / "Resources/AppIcon-cutout.png"
+if transparent.is_file():
+    transparent_name = "AppIcon-cutout-" + hashlib.sha256(transparent.read_bytes()).hexdigest()[:16] + ".png"
+    shutil.copy2(transparent, contents / "Resources" / transparent_name)
+    info["EnglishXTransparentIcon"] = transparent_name
 with (contents / "Info.plist").open("wb") as output:
     plistlib.dump(info, output)
 subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(app)], check=True)

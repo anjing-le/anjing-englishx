@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct TimedWord: Identifiable {
+struct TimedWord: Identifiable, Equatable {
     let id: Int
     let text: String
     let start: Double
@@ -14,18 +14,30 @@ struct TimedWord: Identifiable {
 
 /// Both glyph layers share the same measured word. Only the foreground mask
 /// changes; the timeline never changes glyph metrics, line wrapping or layout.
-struct KaraokeLine: View {
+struct KaraokeLine: View, Equatable {
     let words: [TimedWord]
     let time: Double
     let active: Bool
+    var completed = false
+
+    var currentWordID: Int? { active ? words.last(where: { time >= $0.start })?.id : nil }
+    func goldProgress(for word: TimedWord) -> Double {
+        word.id == currentWordID ? word.progress(at: time) : 0
+    }
+    private func textOpacity(for word: TimedWord) -> Double {
+        guard active else { return completed ? 0.54 : 0.64 }
+        if word.id == currentWordID { return 1 }
+        return time >= word.end ? 0.78 : 0.95
+    }
 
     var body: some View {
-        WordWrap(spacing: 6, lineSpacing: 5) {
+        WordWrap(spacing: 5, lineSpacing: 0) {
             ForEach(words) { word in
-                let progress = active ? word.progress(at: time) : 0
+                let progress = goldProgress(for: word)
                 Text(word.text)
-                    .foregroundStyle(Palette.ink.opacity(active ? 1 : 0.52))
+                    .foregroundStyle(Palette.ink.opacity(textOpacity(for: word)))
                     .overlay(alignment: .leading) {
+                        if word.id == currentWordID {
                         GeometryReader { geometry in
                             Text(word.text)
                                 .foregroundStyle(Palette.spoken)
@@ -34,11 +46,12 @@ struct KaraokeLine: View {
                                 }
                         }
                         .allowsHitTesting(false).accessibilityHidden(true)
+                        }
                     }
                     .fixedSize()
             }
         }
-        .font(.custom("AvenirNext-Medium", size: active ? 25 : 23))
+        .font(EditorialTypography.text(24)).handwrittenInk()
         // No implicit tween: seeking and pausing must take effect immediately.
         .transaction { $0.animation = nil }
         .accessibilityElement(children: .ignore)

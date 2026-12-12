@@ -1,43 +1,38 @@
-**English** · [简体中文](README.zh-CN.md) · [Get started](GUIDE.md#run-locally) · [Guide](GUIDE.md) · [MIT](LICENSE)
+**English** · [简体中文](README.zh-CN.md) · [Setup](GUIDE.md) · [Bring your own agent](docs/agent-protocol.md#english-summary) · [MIT](LICENSE)
 
 # EnglishX
 
-<p align="center">
-  <a href="GUIDE.md"><img src="assets/readme/paper-v2/00-brand.png" width="360" alt="EnglishX: original crayon film, audio and dialogue brand illustration, not a screenshot." /></a>
-</p>
+Learn English from the scenes, talks and commentary you keep coming back to. A native Mac player pairs the original English audio with a transcript and Chinese explanations.
 
-<p align="center">
-  <a href="assets/readme/paper-v2/01-overview.en.png"><img src="assets/readme/paper-v2/01-overview.en.png" width="100%" alt="EnglishX overview: your clip library, replaying dialogue, words in context, and review with preserved versions. Feature illustration; AI results need review." /></a>
-</p>
+Hear *take a break* and see the whole phrase explained. Reach *tomorrow* and watch 明天 light up, even if the translation puts it at the beginning. Pause, change speed or jump back and both languages follow the video.
 
-<p align="center">
-  <a href="assets/readme/paper-v2/02-library.en.png"><img src="assets/readme/paper-v2/02-library.en.png" width="100%" alt="Your Clip Library: keep your own processed videos in a library alongside the learning workspace. Original illustrative scenes, not a screenshot." /></a>
-</p>
+## Ask your agent for a first lesson
 
-<p align="center">
-  <a href="assets/readme/paper-v2/03-playback.en.png"><img src="assets/readme/paper-v2/03-playback.en.png" width="100%" alt="Replay the Dialogue: click a sentence to seek, adjust playback speed, and follow the current word in gold. Original example dialogue." /></a>
-</p>
+Open this checkout with your agent and try this prompt.
 
-<p align="center">
-  <a href="assets/readme/paper-v2/04-context.en.png"><img src="assets/readme/paper-v2/04-context.en.png" width="100%" alt="Words in Context: contextual meanings for words and phrases, with UK and US references. Explanations need review." /></a>
-</p>
+> Read .agents/skills/englishx/SKILL.md. Find a complete short English talk licensed for download and personal study. Keep the original English audio and record the source. Check my setup, import it into EnglishX with my configured model, and verify the opening, ending and bilingual alignment. Keep everything local.
 
-<p align="center">
-  <a href="assets/readme/paper-v2/05-review.en.png"><img src="assets/readme/paper-v2/05-review.en.png" width="100%" alt="Review and Save: correct words and timing, save and update analysis, and keep previous versions. Feature illustration; AI results need review." /></a>
-</p>
+Finding a video requires an agent with search and download tools. You can also point it at a file you own or drop the file into the app.
 
-These are feature illustrations, not product screenshots.
+| Component | What it does |
+| --- | --- |
+| [Collection skill](.agents/skills/englishx/SKILL.md) | Locate a permitted source, keep attribution and run the import |
+| EnglishX | Extract audio, transcribe speech, estimate word timing, validate and store each lesson locally |
+| [Your analysis provider](docs/agent-protocol.md#english-summary) | Explain words and phrases, generate UK and US IPA, translate sentences, match Chinese meanings to English words and suggest fictional speakers from sampled frames |
 
-A native macOS client for learning English from videos you enjoy. Collect a scene, replay it, speak along and understand each word in context.
+## Run on macOS
 
-EnglishX owns the media, learning interface and local library. Language-understanding tasks are delegated to an agent:
+Requires macOS 14+, Swift 5.10+, Python 3.9+, ffmpeg, ffprobe and whisper-cli.
 
-- **Local processing** extracts audio, transcribes speech and estimates word timing. The language model does not invent timestamps.
-- **Agent analysis** currently uses the local Codex CLI app-server with `gpt-6.1-sol` and existing CLI authentication to produce contextual explanations and fictional screen-character suggestions.
-- **Validation and learning** checks structured results before saving them locally. Playback, word following and viewing saved explanations do not invoke the agent again.
+```sh
+git clone https://github.com/anjing-le/anjing-englishx.git
+cd anjing-englishx
+python3 scripts/englishx.py doctor --kind speech
+bash scripts/preview.sh
+```
 
-Only Codex integration is implemented today. A pluggable agent interface is being designed; compatibility with other agents or models is not yet established. Recognition runs locally; Codex receives transcript text and, for fictional-role analysis, sampled frames. Automatic results need review.
+Use a signed-in Codex CLI, choose a different Codex model, or connect your own command adapter. A [Chat Completions example](examples/README.md) is included. See [setup](GUIDE.md) for dependencies and model selection.
 
-macOS 14+ · Local preview · [Setup and usage](GUIDE.md) · [Data and accuracy](GUIDE.md#data-and-accuracy)
+**Start with an empty library.** No lessons, user credentials, media or model weights are bundled. Analysis sends text and, for fictional dialogue, sampled frames to your chosen provider. Saved lessons play without new model calls. Storage is local by default with [optional private backup](docs/private-backup.md#english).
 
-<p align="center"><a href="assets/star-growth.json"><img src="assets/star-growth.png" width="100%" alt="Growing Together: actual GitHub star dates and counts (UTC). Current stargazers only; removed stars excluded. Click for source data." /></a></p>
+[Contributing](AGENTS.md) · [Prompts](Sources/EnglishX/Resources/Processing) · [Attribution and licenses](NOTICE.md)

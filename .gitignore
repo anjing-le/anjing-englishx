@@ -30,4 +30,47 @@ Library/
 # Personal artwork: retained locally, not included in the open-source tree
 Resources/AppIcon-source.png
 Resources/AppIcon.icns
+Resources/AppIcon-cutout.png
 Sources/EnglishX/Resources/Cursors/*.png
+
+# Machine-specific agent, archive settings and media receipts
+agent.json
+repository.txt
+*.attribution.json
+*.aiff
+*.m4v
+*.avi
+*.flac
+*.bin
+*.safetensors
+*.gguf
+*.tar.gz
+*.zip
+*.icns
+*.app/
+*.dmg
+Archive/
+Jobs/
+.staging/
+clip.json
+catalog.json
+remote-videos.json
+thumbnail.jpg
+
+# Private research notes, legacy batch tools and local design trials
+docs/learning-source-catalog*.md
+docs/disney-learning-candidates.md
+docs/VIDEO-STORAGE-SOP.md
+Sources/EnglishX/Resources/Fonts/
+scripts/cleanup_verified_archive.py
+scripts/plan_archive_cleanup.py
+scripts/finalize_archive.py
+scripts/archive_library.py
+scripts/archive_safety.py
+scripts/archive_sentence_revisions.py
+scripts/align_translation_library.py
+scripts/translate_library.py
+scripts/reparse_library.py
+scripts/upgrade_library_learning.py
+scripts/test_reparse_library.py
+scripts/test_upgrade_library_learning.py

@@ -6,6 +6,15 @@ import UniformTypeIdentifiers
 @MainActor
 final class EnglishXRoute: ObservableObject {
     @Published var settingsVisible = false
+    @Published var homeVisible = true
+
+    func showHome(learning: LearningMockModel) {
+        learning.isPlaying = false
+        learning.libraryVisible = false
+        learning.dialoguePreviewTime = nil
+        settingsVisible = false
+        homeVisible = true
+    }
 }
 
 struct SelectedVideo {
@@ -20,7 +29,15 @@ final class ProcessingSettingsModel: ObservableObject {
     let rules = ProcessingRulesPresentation()
     @Published var connectionStatus = "尚未检查连接"
     @Published var checkingConnection = false
-    @Published var report: CodexConnectionReport?
+    @Published var report: AgentConnectionReport?
+    @Published var agent = AgentSelection.read()
+    @Published var kind = "fiction"
+    @Published var backupEnabled = RemoteMedia.backupRepository != nil
+    var destination: String? { backupEnabled ? RemoteMedia.backupRepository : nil }
+    func reloadSelection() {
+        let selected = AgentSelection.read()
+        if agent != selected { report = nil; connectionFailed = false; agent = selected }
+    }
     @Published var connectionFailed = false
     @Published var video: SelectedVideo?
     @Published var thumbnail: NSImage?
@@ -35,49 +52,33 @@ final class ProcessingSettingsModel: ObservableObject {
     @Published var review: ClipReviewModel?
     @Published var reviewVisible = false
     var onImported: ((String) -> Void)?
-    private var jobProcess: Process?
+    let pipeline: ImportPipeline
+    init(restoreTask: Bool = true) {
+        pipeline = ImportPipeline(restore: restoreTask)
+        pipeline.changed = { [weak self] in self?.syncPipeline() }
+        pipeline.imported = { [weak self] id in self?.onImported?(id) }
+        syncPipeline()
+        kind = pipeline.state?.kind ?? "fiction"
+        if let source = pipeline.state?.source, FileManager.default.fileExists(atPath: source) { inspect(URL(fileURLWithPath: source), restoring: true) }
+    }
+    private func syncPipeline() {
+        processing = pipeline.running
+        processingStatus = pipeline.state?.message ?? ""
+        processingFailed = pipeline.state?.failed ?? false
+        completedPackage = pipeline.state?.package
+        if pipeline.state?.phase == "done", let video, !FileManager.default.fileExists(atPath: video.url.path) { self.video = nil; thumbnail = nil }
+    }
+    var resumeAvailable: Bool { pipeline.canResume && (video == nil || video?.url.path == pipeline.state?.source) }
     func startProcessing(effort: String) {
-        guard !processing, review?.saving != true, let video, video.audioTracks > 0 else { return }
-        guard let codex = CodexConnectionProbe.executable(),
-              let worker = PaperResources.resources.url(forResource: "ingest", withExtension: "py") else {
-            processingFailed = true; processingStatus = "找不到本机 Codex 或加工程序。"; return
-        }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-u", worker.path, "--source", video.url.path, "--library", ClipLibrary.directory.path,
-                             "--model", ClipLibrary.modelURL.path, "--codex", codex, "--effort", effort,
-                             "--work", String(workHint.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))]
-        process.currentDirectoryURL = FileManager.default.temporaryDirectory
-        jobProcess = process; processing = true; processingFailed = false; completedPackage = nil
-        processingStatus = "正在准备加工…"
-        Task {
-            defer { processing = false; jobProcess = nil }
-            do {
-                try await ProcessingJobRunner.run(process: process) { [weak self] event in
-                    guard let self else { return }
-                    self.processingStatus = event.message ?? self.processingStatus
-                    if event.stage == "failed" { self.processingFailed = true }
-                    if event.stage == "completed", let file = event.package,
-                       let data = try? Data(contentsOf: URL(fileURLWithPath: file)),
-                       let package = try? JSONDecoder().decode(ClipPackage.self, from: data), package.validated() {
-                        self.completedPackage = file
-                        self.onImported?(package.id)
-                    }
-                }
-                if completedPackage == nil && !processingFailed {
-                    processingFailed = true; processingStatus = "任务结束但没有通过校验的片段，未加入学习库。"
-                }
-            } catch {
-                if !processingFailed && completedPackage == nil {
-                    processingFailed = true; processingStatus = "加工已停止或失败，已有片段保持不变。"
-                }
-            }
-        }
+        guard !processing, review?.saving != true, !pipeline.needsDecision else { return }
+        if resumeAvailable { pipeline.resume(); return }
+        guard let video, video.audioTracks > 0 else { return }
+        reloadSelection()
+        pipeline.start(source: video.url, effort: effort,
+                       workHint: String(workHint.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160)),
+                       kind: kind, archiveRepository: destination)
     }
-    func cancelProcessing() {
-        if jobProcess?.isRunning == true { jobProcess?.terminate() }
-        review?.cancel()
-    }
+    func cancelProcessing() { pipeline.cancel(); review?.cancel() }
     func openReview(_ path: String) {
         guard !processing, review?.saving != true else { return }
         rules.close()
@@ -89,14 +90,15 @@ final class ProcessingSettingsModel: ObservableObject {
     }
     func checkConnection() {
         guard !checkingConnection else { return }
+        reloadSelection()
         checkingConnection = true; connectionFailed = false
-        connectionStatus = "正在检查本机登录和模型目录…"
+        connectionStatus = "正在检查 Agent…"
         Task {
             defer { checkingConnection = false }
             do {
-                let report = try await CodexConnectionProbe.check()
+                let report = try await AgentProbe.check()
                 self.report = report
-                connectionStatus = "已连接本机 Codex，模型目录包含 gpt-6.1-sol。尚未发送生成任务。"
+                connectionStatus = report.capabilities.contains("image") ? "支持文字与画面" : "仅文字 · 适合演讲和解说"
             } catch {
                 report = nil; connectionFailed = true
                 connectionStatus = (error as? CodexProbeError)?.errorDescription ?? "连接检查失败，请重试。"
@@ -104,7 +106,7 @@ final class ProcessingSettingsModel: ObservableObject {
         }
     }
     func chooseVideo() {
-        guard !processing, !inspectingVideo else { return }
+        guard !processing, !inspectingVideo, !pipeline.needsDecision else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
         panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
@@ -116,7 +118,7 @@ final class ProcessingSettingsModel: ObservableObject {
         }
     }
     func acceptDrop(_ providers: [NSItemProvider], accepted: @escaping () -> Void = {}) -> Bool {
-        guard !processing, !inspectingVideo else { return false }
+        guard !processing, !inspectingVideo, !pipeline.needsDecision else { return false }
         guard providers.count == 1, let provider = providers.first,
               provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else {
             videoFailed = true; videoStatus = "请一次拖入一个本地视频。"; return false
@@ -136,11 +138,13 @@ final class ProcessingSettingsModel: ObservableObject {
         }
         return true
     }
-    private func inspect(_ url: URL) {
-        guard !processing, !inspectingVideo else { return }
+    private func inspect(_ url: URL, restoring: Bool = false) {
+        guard !processing, !inspectingVideo, (!pipeline.needsDecision || restoring) else { return }
+        let continuing = !restoring && pipeline.canResume && pipeline.state?.source == url.path
+        if !restoring && !continuing { pipeline.resetPresentation() }
         inspectingVideo = true; videoFailed = false; video = nil; thumbnail = nil
-        workHint = ""
-        processingStatus = ""; completedPackage = nil
+        workHint = restoring || continuing ? pipeline.state?.workHint ?? "" : ""
+        if !restoring && !continuing { processingStatus = ""; completedPackage = nil }
         videoStatus = "正在读取视频信息…"
         Task {
             defer { inspectingVideo = false }
@@ -177,23 +181,37 @@ struct EnglishXRootView: View {
     @ObservedObject var learning: LearningMockModel
     @ObservedObject var processing: ProcessingSettingsModel
     @ObservedObject var menus: PaperMenus
+    var returnHome: () -> Void
     var body: some View {
         ZStack {
-            LearningMockView(model: learning, importVideo: { providers in
-                processing.acceptDrop(providers) {
-                    learning.isPlaying = false
-                    menus.close()
-                    route.settingsVisible = true
+            Group {
+                if route.homeVisible || learning.clips.isEmpty {
+                    EnglishXHomeView {
+                        if learning.clips.isEmpty { route.settingsVisible = true }
+                        else { route.homeVisible = false }
+                    }
+                        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                            processing.acceptDrop(providers) { route.settingsVisible = true }
+                        }
+                } else {
+                    LearningMockView(model: learning, importVideo: { providers in
+                        processing.acceptDrop(providers) {
+                            learning.isPlaying = false
+                            menus.close()
+                            route.settingsVisible = true
+                        }
+                    }, acceptingVideo: !processing.processing && !processing.inspectingVideo,
+                       interactionEnabled: !route.settingsVisible, returnHome: returnHome)
                 }
-            }, acceptingVideo: !processing.processing && !processing.inspectingVideo)
+            }
                 .opacity(route.settingsVisible ? 0 : 1)
                 .allowsHitTesting(!route.settingsVisible)
                 .accessibilityHidden(route.settingsVisible)
             if route.settingsVisible {
                 ProcessingSettingsView(model: processing,
-                    studyPackage: learning.clip.mediaURL?.deletingLastPathComponent().appendingPathComponent("clip.json").path) {
-                    route.settingsVisible = false
-                }
+                    studyPackage: learning.clips.isEmpty ? nil : learning.clip.mediaURL?.deletingLastPathComponent().appendingPathComponent("clip.json").path,
+                    back: { route.settingsVisible = false },
+                    showStudy: { route.homeVisible = false; route.settingsVisible = false })
             }
         }
         .environmentObject(menus)
@@ -211,6 +229,7 @@ struct ProcessingSettingsView: View {
     @ObservedObject var model: ProcessingSettingsModel
     let studyPackage: String?
     let back: () -> Void
+    var showStudy: (() -> Void)? = nil
     @AppStorage("processing.effort") private var effort = "low"
     var body: some View {
         Group {
@@ -264,31 +283,38 @@ struct ProcessingSettingsView: View {
         }
         .foregroundStyle(Palette.ink)
         .overlayPreferenceValue(ProcessingRulesAnchor.self) { anchor in
-            ProcessingRulesLayer(presentation: model.rules, anchor: anchor, effort: effort,
+            ProcessingRulesLayer(presentation: model.rules, anchor: anchor, effort: effort, agentLabel: model.agent.label,
                 completedPackage: model.completedPackage ?? studyPackage,
                 recipeTitle: model.completedPackage == nil ? "当前学习片段使用" : "这份结果使用")
         }
+        .onAppear { model.reloadSelection() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.reloadSelection() }
         .onDisappear { model.rules.close() }
     }
     private var modelSection: some View {
         VStack(alignment: .leading, spacing: 24) {
             Text("模型").font(Palette.handwriting(23))
-            Text("gpt-6.1-sol").font(.custom("AvenirNext-Medium", size: 21))
+            Text(model.agent.label).font(EditorialTypography.text(19)).handwrittenInk().textSelection(.enabled)
             HStack(spacing: 12) {
                 if let report = model.report, !report.efforts.isEmpty {
                     PaperChoice(title: "推理强度", value: effort,
                                 options: report.efforts.map { PaperOption(value: $0, label: $0) }) { effort = $0 }
                 } else {
-                    Text(effort).font(.system(size: 13)).foregroundStyle(Palette.muted)
+                    Text(effort).font(EditorialTypography.text(13)).handwrittenInk().foregroundStyle(Palette.muted)
                         .padding(.horizontal, 10).padding(.vertical, 8)
                         .background(Palette.sage.opacity(0.16), in: Capsule())
                 }
-                Button(model.checkingConnection ? "连接中…" : (model.report == nil ? "连接" : "已连接")) { model.checkConnection() }
+                Button(model.checkingConnection ? "检查中…" : (model.report == nil ? "检查" : "已检查")) { model.checkConnection() }
                     .buttonStyle(PaintedButtonStyle(color: model.report == nil ? Palette.yellow : Palette.sage))
                     .disabled(model.checkingConnection)
             }
+            if let report = model.report {
+                Text(model.connectionStatus).font(EditorialTypography.text(13)).handwrittenInk()
+                    .foregroundStyle(Palette.muted)
+                    .help(report.provider == "command" ? "仅检查适配器声明的能力，尚未生成内容。" : "只检查本机登录和模型目录。")
+            }
             if model.connectionFailed {
-                Text(model.connectionStatus).font(.system(size: 12)).foregroundStyle(Palette.spoken)
+                Text(model.connectionStatus).font(EditorialTypography.text(12)).handwrittenInk().foregroundStyle(Palette.spoken)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -305,44 +331,58 @@ struct ProcessingSettingsView: View {
             }
             VideoImportZone(model: model)
             if model.video != nil {
-                TextField("作品名（选填）", text: $model.workHint)
-                    .textFieldStyle(.plain).font(.system(size: 14)).tint(Palette.ink)
+                HStack(spacing: 12) {
+                    PaperChoice(title: "视频类型", value: model.kind, options: [
+                        PaperOption(value: "fiction", label: "影视对白"),
+                        PaperOption(value: "speech", label: "演讲"),
+                        PaperOption(value: "commentary", label: "比赛解说")
+                    ]) { model.kind = $0 }
+                    TextField("作品名（选填）", text: $model.workHint)
+                    .textFieldStyle(.plain).font(EditorialTypography.text(14)).handwrittenInk().tint(Palette.ink)
                     .padding(.horizontal, 16).padding(.vertical, 13)
                     .background(Palette.paper.opacity(model.workHint.isEmpty ? 0 : 0.8), in: RoundedRectangle(cornerRadius: 18))
                     .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.7), lineWidth: 0.8))
                     .shadow(color: Palette.ink.opacity(0.04), radius: 6, y: 2)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: model.workHint.isEmpty)
-                    .disabled(model.processing)
+                    .disabled(model.processing || model.resumeAvailable)
                     .accessibilityLabel("作品名，可选，帮助识别剧中角色")
+                }.disabled(model.processing || model.resumeAvailable)
+                if !model.processing, !model.resumeAvailable, !model.pipeline.needsDecision, let repo = RemoteMedia.backupRepository {
+                    Button { model.backupEnabled.toggle() } label: {
+                        Label("私有备份 · " + repo, systemImage: model.backupEnabled ? "checkmark.square" : "square")
+                    }.buttonStyle(.plain).font(EditorialTypography.text(13)).handwrittenInk().foregroundStyle(Palette.muted)
+                }
             }
             if model.videoFailed {
-                Text(model.videoStatus).font(.system(size: 12)).foregroundStyle(Palette.spoken)
+                Text(model.videoStatus).font(EditorialTypography.text(12)).handwrittenInk().foregroundStyle(Palette.spoken)
             }
             HStack(spacing: 15) {
                 if model.processing {
-                    Button("停止加工") { model.cancelProcessing() }.buttonStyle(PaintedButtonStyle(color: Palette.peach))
+                    Button("暂停任务") { model.cancelProcessing() }.buttonStyle(PaintedButtonStyle(color: Palette.peach))
                 } else {
-                    Button("开始加工") { model.startProcessing(effort: effort) }.buttonStyle(PaintedButtonStyle(color: Palette.yellow))
-                        .disabled(model.video == nil || model.videoFailed || model.inspectingVideo)
+                    Button(model.resumeAvailable ? "继续任务" : (model.destination == nil ? "解析到本地" : "解析并备份")) { model.startProcessing(effort: effort) }.buttonStyle(PaintedButtonStyle(color: Palette.yellow))
+                        .disabled(model.pipeline.needsDecision || (!model.resumeAvailable && (model.video == nil || model.videoFailed || model.inspectingVideo)))
+                }
+                if model.resumeAvailable, !model.processing {
+                    Button("重新开始") { model.pipeline.resetPresentation() }
+                        .buttonStyle(.plain).font(EditorialTypography.text(12)).handwrittenInk().foregroundStyle(Palette.muted)
                 }
                 if model.completedPackage != nil {
-                    Button("查看片段") { back() }.buttonStyle(PaintedButtonStyle(color: Palette.sage))
+                    Button("查看片段") {
+                        if let path = model.completedPackage { model.onImported?(URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent) }
+                        (showStudy ?? back)()
+                    }.buttonStyle(PaintedButtonStyle(color: Palette.sage))
                 }
                 if let path = model.completedPackage ?? studyPackage {
                     Button(model.review?.changed == true ? "继续校对" : "校对片段") { model.openReview(path) }
-                        .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Palette.muted)
+                        .buttonStyle(.plain).font(EditorialTypography.text(12)).handwrittenInk().foregroundStyle(Palette.muted)
                         .accessibilityLabel(model.review?.changed == true ? "继续校对当前学习片段" : "校对当前学习片段")
                         .disabled(model.processing)
                 }
                 Spacer(minLength: 0)
             }
-            if !model.processingStatus.isEmpty && (model.processing || model.processingFailed || model.completedPackage == nil) {
-                Text(model.processingStatus).font(.system(size: 12))
-                    .foregroundStyle(model.processingFailed ? Palette.spoken : Palette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if model.completedPackage != nil {
-                Text("待核对").font(.system(size: 11)).foregroundStyle(Palette.muted)
-            }
+            ImportPipelinePanel(pipeline: model.pipeline)
+
         }
     }
 }
