@@ -47,6 +47,7 @@ with (contents / "Info.plist").open("wb") as output:
     plistlib.dump(info, output)
 subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(app)], check=True)
 subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
+subprocess.run([str(contents / "MacOS/EnglishX"), "--verify-resources"], check=True)
 register = Path("/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister")
 if register.exists():
     subprocess.run([str(register), "-f", str(app)], check=True)

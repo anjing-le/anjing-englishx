@@ -1,10 +1,32 @@
 import AppKit
 import SwiftUI
 
+extension Bundle {
+    // SwiftPM's generated accessor falls back to the developer's build directory.
+    // The signed preview has its own resources inside Contents/Resources.
+    static let englishXResources: Bundle = {
+        if let url = Bundle.main.resourceURL?.appendingPathComponent("EnglishX_EnglishX.bundle"),
+           let shipped = Bundle(url: url) { return shipped }
+        return .module
+    }()
+}
+
 @main
 enum EnglishXEntry {
     @MainActor static func main() {
         let arguments = CommandLine.arguments
+        if arguments.dropFirst().first == "--verify-resources" {
+            let bundle = Bundle.englishXResources
+            guard bundle.bundleURL.path.hasPrefix(Bundle.main.bundleURL.path + "/Contents/Resources/"),
+                  ["ingest.py", "review.py", "agent_provider.py", "archive_config.py", "pipeline_archive.py",
+                   "video_stream.py", "complete_learning.py", "sentence_translations.py", "translation_alignment.py",
+                   "character-prompt.md", "teaching-prompt.md", "library-learning-prompt.md",
+                   "sentence-translations-prompt.md", "translation-alignment-prompt.md"].allSatisfy({
+                      bundle.url(forResource: $0, withExtension: nil) != nil
+                  }) else { exit(1) }
+            print("EnglishX resources verified")
+            return
+        }
         if arguments.dropFirst().first == "--verify-import" {
             guard arguments.count == 3 else { exit(2) }
             do {
@@ -241,8 +263,7 @@ final class PaperView: NSView {
     private let dragRegion = DragRegion()
     private var cursorTracking: WritingCursorTracking!
     private static let texture: NSImage? = {
-        let shipped = Bundle.main.resourceURL?.appendingPathComponent("EnglishX_EnglishX.bundle")
-        let resources = shipped.flatMap(Bundle.init(url:)) ?? Bundle.module
+        let resources = Bundle.englishXResources
         return resources.url(forResource: "PaperTexture", withExtension: "png").flatMap(NSImage.init(contentsOf:))
     }()
     override var isFlipped: Bool { true }

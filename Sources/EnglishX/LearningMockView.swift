@@ -709,10 +709,7 @@ struct LearningMockView: View {
 // One cached crayon drawing for the video placeholder. No lettering or people.
 @MainActor
 enum PaperResources {
-    static let resources: Bundle = {
-        if let url = Bundle.main.resourceURL?.appendingPathComponent("EnglishX_EnglishX.bundle"), let bundle = Bundle(url: url) { return bundle }
-        return .module
-    }()
+    static let resources = Bundle.englishXResources
     static let texture = resources.url(forResource: "PaperTexture", withExtension: "png").flatMap(NSImage.init(contentsOf:))
     static let scene: NSImage = {
         let size = NSSize(width: 900, height: 610)

@@ -176,7 +176,7 @@ final class ClipReviewModel: ObservableObject {
         guard !saving, changed, validation == nil else { return }
         stopPreview()
         do {
-            guard let worker = PaperResources.resources.url(forResource: "review", withExtension: "py") else { throw CodexProbeError.invalid }
+            guard let worker = Bundle.englishXResources.url(forResource: "review", withExtension: "py") else { throw CodexProbeError.invalid }
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("EnglishXReview/" + UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let edits = folder.appendingPathComponent("corrections.json")

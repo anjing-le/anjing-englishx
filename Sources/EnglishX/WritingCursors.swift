@@ -14,11 +14,7 @@ protocol WritingCursorProviding: AnyObject {
 
 @MainActor
 enum WritingCursors {
-    private static let resources: Bundle = {
-        if let url = Bundle.main.resourceURL?.appendingPathComponent("EnglishX_EnglishX.bundle"),
-           let bundle = Bundle(url: url) { return bundle }
-        return .module
-    }()
+    private static let resources = Bundle.englishXResources
     private static let previewTheme: WritingCursorPreviewTheme? = {
         guard Bundle.main.bundleIdentifier?.hasSuffix(".preview") == true,
               let directory = Bundle.main.resourceURL?.appendingPathComponent("CursorPreview") else { return nil }

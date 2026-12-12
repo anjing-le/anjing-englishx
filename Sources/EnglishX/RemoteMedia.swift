@@ -148,7 +148,7 @@ final class RemoteVideoStream {
         let start = Start()
         return try await withTaskCancellationHandler {
             try await Task.detached(priority: .userInitiated) {
-                guard asset.valid, asset.repository == RemoteMedia.readableRepository, let script = Bundle.module.url(forResource: "video_stream", withExtension: "py"),
+                guard asset.valid, asset.repository == RemoteMedia.readableRepository, let script = Bundle.englishXResources.url(forResource: "video_stream", withExtension: "py"),
                       let gh = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { throw MediaError.unavailable }
                 let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/EnglishX/Streaming/" + asset.videoID + "-" + asset.sha256)
                 let process = Process(), pipe = Pipe()

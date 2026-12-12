@@ -107,7 +107,7 @@ final class ImportPipeline: ObservableObject {
         cleanupPlanHash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
     private func worker(_ action: String, extra: [String] = []) async throws {
-        guard let job, let script = Bundle.module.url(forResource: "pipeline_archive", withExtension: "py") else { throw CodexProbeError.invalid }
+        guard let job, let script = Bundle.englishXResources.url(forResource: "pipeline_archive", withExtension: "py") else { throw CodexProbeError.invalid }
         try Task.checkCancellation()
         guard let repo = state?.archiveRepository, repo == RemoteMedia.backupRepository else {
             state?.failed = true
@@ -137,7 +137,7 @@ final class ImportPipeline: ObservableObject {
             do {
                 if saved.usesBackup { try await worker("check") }
                 if state?.phase == "analysis" {
-                    guard let script = Bundle.module.url(forResource: "ingest", withExtension: "py") else { throw CodexProbeError.invalid }
+                    guard let script = Bundle.englishXResources.url(forResource: "ingest", withExtension: "py") else { throw CodexProbeError.invalid }
                     let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
                     p.arguments = ["-B", "-u", script.path, "--source", saved.source, "--library", ClipLibrary.directory.path, "--model", ClipLibrary.modelURL.path, "--kind", saved.kind ?? "fiction", "--effort", saved.effort, "--work", saved.workHint]
                     process = p; var completed: String?

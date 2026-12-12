@@ -37,7 +37,7 @@ struct AgentConnectionReport: Decodable, Sendable {
 enum AgentProbe {
     /// Use the same configuration parser and capability check as ingestion.
     static func check(library: URL = ClipLibrary.directory) async throws -> AgentConnectionReport {
-        guard let worker = Bundle.module.url(forResource: "agent_provider", withExtension: "py") else {
+        guard let worker = Bundle.englishXResources.url(forResource: "agent_provider", withExtension: "py") else {
             throw CodexProbeError.invalid
         }
         return try await Task.detached(priority: .userInitiated) {
